@@ -4068,7 +4068,7 @@ def _housekeeping_state_db_maintenance(
     try:
         if reap_orphans:
             # Startup only: periodic maintenance must not close live API/cron turns.
-            api_orphans = _adb.sweep_orphaned_sessions(
+            api_orphans = store.maintenance.sweep_orphaned_sessions(
                 max_idle_seconds=1.0, sources=("api_server", "cron"))
             if api_orphans:
                 logger.info(

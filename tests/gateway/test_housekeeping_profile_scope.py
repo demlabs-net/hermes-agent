@@ -169,13 +169,14 @@ def test_multiplexed_maintenance_tick_prunes_every_served_profile_store(two_home
 def test_startup_orphan_sweep_is_profile_scoped_and_not_periodic(two_homes, monkeypatch):
     from agent.secret_scope import set_multiplex_active
     from gateway.run_profile_reconcile import _for_each_served_profile
-    from hermes_state import SessionDB
+    from persistence.sqlite.housekeeping.maintenance import SQLiteSessionMaintenance
 
     a, b = two_homes
     swept = []
     monkeypatch.setattr("hermes_cli.config.load_config", lambda *args, **kwargs: {})
-    monkeypatch.setattr(SessionDB, "sweep_orphaned_sessions", lambda self, **kwargs: (
-        swept.append((Path(self.db_path), kwargs)) or []))
+    # The orphan sweep lives on the bound store's maintenance port now, not on SessionDB.
+    monkeypatch.setattr(SQLiteSessionMaintenance, "sweep_orphaned_sessions", lambda self, **kwargs: (
+        swept.append((self._store.store_path, kwargs)) or []))
     runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
     set_multiplex_active(True)
     try:
