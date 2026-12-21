@@ -785,9 +785,12 @@ _api_agent_request_reservation: ContextVar[Optional[dict[str, bool]]] = ContextV
 
 
 def _admit_api_agent_request(handler):
-    """Reserve an authenticated API turn before its handler first awaits: drain check +
-    reservation in one non-awaiting block so a request admitted just before shutdown can't go
-    invisible while parsing its body. The mutable reservation releases the slot exactly once."""
+    """Reserve an authenticated API turn before its handler first awaits: operator-hold check +
+    drain check + reservation in one non-awaiting block so a request admitted just before shutdown
+    can't go invisible while parsing its body. The mutable reservation releases the slot exactly
+    once. The operator-hold gate binds EVERY admitted agent route (session chat, chat completions,
+    /v1/runs) to the operator's control.json generation — routes with their own inner gate simply
+    inherit the already-captured run grant."""
     @wraps(handler)
     async def _wrapped(self, request, *args, **kwargs):
         auth_err = (
@@ -796,17 +799,23 @@ def _admit_api_agent_request(handler):
             else self._check_auth(request))
         if auth_err:
             return auth_err
-        draining = self._draining_response()
-        if draining is not None:
-            return draining
-        reservation = {"active": True}
-        token = _api_agent_request_reservation.set(reservation)
-        self._pending_agent_requests += 1
+        from agent.operator_hold import run_scope, OperatorHoldError, require_generation
         try:
-            return await handler(self, request, *args, **kwargs)
-        finally:
-            _release_pending_api_work(self, reservation)
-            _api_agent_request_reservation.reset(token)
+            with run_scope():
+                require_generation(getattr(request, "headers", {}).get("X-Hermes-Operator-Generation"))
+                draining = self._draining_response()
+                if draining is not None:
+                    return draining
+                reservation = {"active": True}
+                token = _api_agent_request_reservation.set(reservation)
+                self._pending_agent_requests += 1
+                try:
+                    return await handler(self, request, *args, **kwargs)
+                finally:
+                    _release_pending_api_work(self, reservation)
+                    _api_agent_request_reservation.reset(token)
+        except OperatorHoldError as exc:
+            return _error_response(str(exc), 503, err_type="server_error", code="operator_hold")
     return _wrapped
 
 

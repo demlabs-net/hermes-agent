@@ -313,6 +313,9 @@ def _initialize_run_state(self, *, store_factory) -> None:
     # (approval core resolves by session key, clients by run_id).
     self._run_idempotency_ids: set[str] = set()
     self._stopping_run_ids: set[str] = set()
+    # Runs parked in the live-Bot-Chat admission await: their status is non-terminal with no
+    # task yet, so the orphan sweep must not repair them mid-admission (see _handle_runs).
+    self._pending_run_admissions: set[str] = set()
     # Per-run lock held across the executor's final stop check and its turn entry,
     # so /stop can never acknowledge a turn that is about to start (11d9efba445).
     self._run_entry_locks: dict[str, threading.Lock] = {}
@@ -936,7 +939,13 @@ async def _handle_runs_admitted(self, request: web.Request, *, _api_server) -> w
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
     # Under session authority the same call admits the turn to the Bot Chat's own FIFO, which is
     # why it is decided BEFORE ``admit_api_turn`` would bind the chat as an API conversation.
-    admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
+    # The await parks the run mid-admission (queued, no task yet): mark it so the orphan sweep
+    # doesn't repair the status while the owner's receipt has not arrived.
+    self._pending_run_admissions.add(run_id)
+    try:
+        admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
+    finally:
+        self._pending_run_admissions.discard(run_id)
     _retarget_to_delivered_chat(self, launch, admitted)
     if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
         refused = await _admit_run_to_authority(
@@ -1688,6 +1697,7 @@ def _sweep_orphaned_runs_once(self, now: Optional[float] = None) -> None:
         for run_id, status in list(self._run_statuses.items())
         if status.get("status")
         in {"queued", "running", "waiting_for_approval", "stopping"}
+        and run_id not in self._pending_run_admissions
         and (
             self._active_run_tasks.get(run_id) is None
             or self._active_run_tasks[run_id].done()

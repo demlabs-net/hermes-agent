@@ -177,7 +177,7 @@ async def test_run_sweeper_does_not_retire_pending_live_owner_admission(tmp_path
     with patch.object(adapter, "_admit_to_live_bot_chat", admit), patch.object(
         adapter, "_conversation_history_for_session", AsyncMock(return_value=[])), patch(
         "gateway.platforms.api_server_runs._resolve_live_session_id", AsyncMock(return_value="bot-chat")), patch(
-        "tools.bot_live_delivery.await_delivery_async",
+        "bots.live_delivery.await_delivery_async",
         AsyncMock(return_value={"status": "settled", "reply": "pong"})):
         async with TestClient(TestServer(_runs_app(adapter))) as cli:
             request = asyncio.create_task(cli.post("/v1/runs", json={"input": "ping", "session_id": "bot-chat"}))
