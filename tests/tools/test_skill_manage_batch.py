@@ -343,7 +343,10 @@ def _external_skill_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(external_state, "get_external_state_runtime", lambda: runtime)
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HERMES_YOLO_MODE", "1")
-    monkeypatch.setattr(smt, "SKILLS_DIR", runtime.get_skills_dir())
+    # The manager resolves its skills dir through tools.skills_tool (refactor 17b953d8b7c);
+    # patch the resolver's module-level global, not a manager attribute it no longer carries.
+    import tools.skills_tool as skills_tool_module
+    monkeypatch.setattr(skills_tool_module, "SKILLS_DIR", runtime.get_skills_dir())
     return smt, runtime, backend
 
 
