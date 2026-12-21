@@ -33,7 +33,9 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_dir
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
 from tools.vision_tools_history_budget import (
@@ -52,6 +54,10 @@ from tools.vision_tools_image_prep import (
     _image_exceeds_dimension,
     _normalize_to_supported_image,
     _validate_raster_image_decodable)
+from tools.vision_tools_video_prep import (
+    analyze_video_via_sampled_media,
+    is_codex_video_unsupported_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +98,7 @@ _VISION_MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
 # CPU-burst cap: a turn can fan out dozens of vision_analyze calls (base64 encode + Pillow
 # resize each) that would saturate every core and starve the shared event loop. Only the CPU
 # burst is capped (LLM calls stay concurrent), on a dedicated executor sized to usable cores.
-# Must be a threading primitive — each call runs via model_tools._run_async on a PER-THREAD
+# Must be a threading primitive — each call runs via tools.context.run_async on a PER-THREAD
 # loop, so an asyncio semaphore cannot coordinate; the default executor is shared with the
 # gateway/web server and is deliberately NOT used.
 def _detect_host_cpus() -> int:
@@ -120,7 +126,8 @@ async def _run_encode_on_cpu_executor(fn, *args, **kwargs):
     """Run a sync encode/resize callable on the bounded vision CPU executor (never the LLM call)."""
     import functools
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(_vision_cpu_executor, functools.partial(fn, *args, **kwargs))
+    from agent.memory_provider import ctx_bound
+    return await loop.run_in_executor(_vision_cpu_executor, ctx_bound(functools.partial(fn, *args, **kwargs)))
 
 
 async def _validate_image_url_async(url: str) -> bool:
@@ -128,7 +135,7 @@ async def _validate_image_url_async(url: str) -> bool:
     off the event loop."""
     if not (isinstance(url, str) and url.startswith(("http://", "https://")) and urlparse(url).netloc):
         return False
-    from tools.url_safety import async_is_safe_url
+    from utils.url_safety import async_is_safe_url
     return await async_is_safe_url(url)
 
 
@@ -149,10 +156,86 @@ _DOWNLOAD_USER_AGENT = (
 )
 
 
+def _managed_install() -> bool:
+    """True when a package manager (NixOS) owns this install's modes.
+
+    Mirrors the check ``hermes_cli.config._secure_dir`` makes internally, read
+    here so the *creation* mode honours the same carve-out as reconciliation.
+    Import is local and failure means "not managed": an unimportable config
+    module is the single-user source-install case, where 0700 is correct.
+    """
+    try:
+        from hermes_cli.config import is_managed
+
+        return bool(is_managed())
+    except Exception:  # pragma: no cover - defensive
+        return False
+
+
+def _secure_cache_dir(new_subpath: str, old_name: str) -> Path:
+    """Resolve a Hermes media-cache dir, creating it owner-only (0700).
+
+    A downloaded image or video is as sensitive as whatever the user pointed
+    the agent at — a private attachment, an internal screenshot, a document
+    scan. Created with a bare ``mkdir(parents=True, exist_ok=True)`` these
+    inherited the umask and landed 0755, readable by every other local
+    account. ``HERMES_HOME`` is 0700 by default so default-config exposure is
+    narrow; the concrete scenario is the documented ``HERMES_HOME_MODE=0701``
+    hatch (letting nginx/caddy traverse to a served subdirectory), where a
+    0755 child really is world-readable.
+
+    The mode is passed to ``mkdir`` so it is set *at creation*, leaving no
+    window where the directory sits world-readable before a follow-up chmod.
+    Policy is then reconciled through ``hermes_cli.config._secure_dir`` — the
+    house helper — rather than a hand-rolled chmod, which is what keeps this
+    correct off a single-user desktop: managed/NixOS installs are skipped,
+    ``HERMES_HOME_MODE`` stays honoured, and ``HERMES_UID``/``HERMES_GID``
+    ownership is applied so a root-created dir does not lock out uid-mapped
+    Docker workers (#34107).
+
+    The managed/NixOS carve-out applies to **creation as well as
+    reconciliation**. ``cache/vision`` and ``cache/video`` are not among the
+    directories the NixOS module's ``systemd.tmpfiles`` rules pre-create, so
+    they are made lazily at runtime; a hardcoded 0700 here would be the only
+    thing setting their mode and would silently override a design that pins
+    ``stateDir/.hermes`` to ``2770`` and runs the gateway with ``UMask =
+    "0007"`` so "interactive users in the hermes group can read/write"
+    gateway-created state. On such a host the gateway and a hostUsers CLI
+    share one ``$HERMES_HOME``, so a 0700 cache created by whichever ran
+    first makes vision fail with EACCES for the other. Skipping the explicit
+    mode there lets the inherited setgid + umask land 2770, matching
+    ``ensure_hermes_home``'s managed branch and its ``logs/curator``
+    lazy-mkdir precedent.
+
+    Running it unconditionally also heals a directory an older Hermes left at
+    0755. That retroactive tighten is safe *here* because this is
+    Hermes-private scratch that the same user re-reads in the same call —
+    there is no user-shared content to strand. Note ``parents=True`` applies
+    the mode to the leaf only, so an intermediate ``cache/`` keeps its default
+    mode; it is shared with other subsystems and holds only directory names.
+    """
+    cache_dir = get_hermes_dir(new_subpath, old_name)
+    if _managed_install():
+        # Managed mode: the NixOS-configured umask/setgid owns the mode, and
+        # _secure_dir would no-op here anyway.
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir
+    # mode= is honored only for the leaf and is not further masked by umask
+    # for the bits we care about; _secure_dir reconciles anything unusual.
+    make_user_dir(cache_dir, parents=True, exist_ok=True, mode=0o700)
+    try:
+        from hermes_cli.config import _secure_dir
+
+        _secure_dir(cache_dir)
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("vision: cache dir chmod skipped: %s", exc)
+    return cache_dir
+
+
 async def _ssrf_redirect_guard(response):
     """Re-validate each redirect target (a public URL 302ing to 169.254.169.254 would otherwise
     bypass the pre-flight check). Async because httpx.AsyncClient awaits hooks."""
-    from tools.url_safety import async_is_safe_url, redirect_target_from_response
+    from utils.url_safety import async_is_safe_url, redirect_target_from_response
     redirect_url = redirect_target_from_response(response)
     if redirect_url and not await async_is_safe_url(redirect_url):
         raise ValueError(f"Blocked redirect to private/internal address: {redirect_url}")
@@ -164,7 +247,7 @@ async def _download_media(
     """SSRF-safe streaming download with exponential backoff (2s/4s/8s). ``retry_all=False`` (images)
     retries only :func:`_is_retryable_download_error` errors — a 404/403 never succeeds on retry."""
     from utils import atomic_replace
-    from tools.url_safety import create_ssrf_safe_async_client
+    from utils.url_safety import create_ssrf_safe_async_client
     destination.parent.mkdir(parents=True, exist_ok=True)
     last_error = None
     for attempt in range(max_retries):
@@ -560,6 +643,10 @@ class _ImagePrepError(ValueError):
     """Raised by :func:`_prepare_image`; the message is user-facing."""
 
 
+class _ImageSourceError(_ImagePrepError):
+    """Resolution failed before decoding or calling the provider."""
+
+
 class _PreparedImage(NamedTuple):
     """Temp image ready to encode; ``path`` is owned by the caller (delete it)."""
     path: Path
@@ -576,12 +663,15 @@ async def _prepare_image(
     into immutable history would 400 on every resume. The crop runs BEFORE any downscale so the
     region keeps the full resolution budget. On error no temp file is left."""
     from tools.image_source import ImageResolutionError, ResolveContext, resolve_image_source
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        # Hosted: decoding, conversion and the temp file would all happen on this host.
+        raise _ImagePrepError("Image processing is not available to a hosted agent.")
     try:
         resolved = await resolve_image_source(image_url, ResolveContext(task_id=task_id))
     except ImageResolutionError as exc:
-        raise _ImagePrepError(str(exc)) from exc
-    temp_dir = get_hermes_dir("cache/vision", "temp_vision_images")
-    temp_dir.mkdir(parents=True, exist_ok=True)
+        raise _ImageSourceError(str(exc)) from exc
+    temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
     await asyncio.to_thread(path.write_bytes, resolved.data)
     mime, size_bytes, crop_offset = resolved.mime, len(resolved.data), {}
@@ -644,7 +734,7 @@ async def _vision_analyze_native(
     prepared: Optional[_PreparedImage] = None
     embedded = False
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         try:
@@ -785,7 +875,7 @@ async def _run_analysis(
         return json.dumps(result, indent=2, ensure_ascii=False)
 
     try:
-        from tools.interrupt import is_interrupted
+        from tools.context import is_interrupted
         if is_interrupted():
             return tool_error("Interrupted", success=False)
         logger.info("Analyzing %s: %s", kind, source[:60])
@@ -808,7 +898,12 @@ async def _run_analysis(
             f"There was a problem with the request and the {kind} could not be analyzed. Error: {{e}}")
         analysis = template.format(e=e, model=model)
         debug_call_data["error"] = error_msg
-        return finish({"success": False, "error": error_msg, "analysis": analysis})
+        failure = {"success": False, "error": error_msg, "analysis": analysis}
+        # A provider failure after a successful read does not invalidate the image path.
+        if (isinstance(e, _ImageSourceError) and os.path.isabs(source)
+                and not to_agent_visible_cache_path(source, host_spill=True)):
+            failure["source_unavailable"] = True
+        return finish(failure)
     finally:
         for path in temp_paths:
             if path and path.exists():
@@ -873,8 +968,9 @@ def check_video_requirements() -> bool:
     # No blanket except: a resolver crash must reach the registry, which logs it with a
     # traceback; a swallowed exception reads as "no vision backend configured" (#87950).
     with aux_probe_mode():
-        return any(
-            resolve_vision_provider_client(**kw)[1] is not None for kw in ({}, {"provider": "auto"})
+        return (
+            resolve_vision_provider_client()[1] is not None
+            or resolve_vision_provider_client(provider="auto")[1] is not None
         )
 
 
@@ -968,7 +1064,8 @@ registry.register(
     handler=_handle_vision_analyze,
     check_fn=check_vision_requirements,
     is_async=True,
-    emoji="👁️")
+    emoji="👁️",
+    self_checked_args=("question",))  # the native-image route loads the image without one
 
 
 # --- video_analyze --------------------------------------------------------
@@ -1007,8 +1104,12 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
     shared media resolver with ``permitted=("video",)`` — the exact pipeline vision_analyze uses
     (media-cache host reads, bounded in-sandbox exec-read, credential-read guard, ingest cap)."""
     from tools.image_source import (
-        ImageResolutionError, ResolveContext, _is_local_terminal_backend, resolve_image_source,
+        ImageResolutionError, ResolveContext, _is_local_terminal_backend, local_source_spelling,
+        resolve_image_source,
     )
+    from tools.context import host_feature_enabled
+    if not host_feature_enabled("media_processing"):
+        raise ValueError("Video processing is not available to a hosted agent.")  # it would cache here
     source = video_url.removeprefix("file://")
     local_path = Path(os.path.expanduser(source))
     lowered = (video_url or "").strip().lower()
@@ -1029,6 +1130,8 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
         path.write_bytes(resolved.data)
         temp_paths.append(path)
         return path
+    if path_like:
+        local_path = Path(await asyncio.to_thread(local_source_spelling, str(local_path)))
     if local_path.is_file():
         from agent.file_safety import raise_if_read_blocked
         raise_if_read_blocked(str(local_path))
@@ -1070,7 +1173,14 @@ async def video_analyze_tool(
         debug_call_data["video_size_bytes"] = video_size_bytes
         messages = _media_messages(prompt, "video_url", video_data_url)
         call_kwargs = _aux_call_kwargs(messages, model, 180.0, min_timeout=180.0)
-        analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        try:
+            analysis = await _call_vision_llm(call_kwargs, "Empty video response, retrying once")
+        except Exception as exc:
+            if not is_codex_video_unsupported_error(exc):
+                raise
+            return await analyze_video_via_sampled_media(
+                temp_video_path, prompt, model, _call_vision_llm, _aux_call_kwargs,
+            )
         return analysis, None
     return await _run_analysis("video", video_url, user_prompt, model, stage)
 
@@ -1118,14 +1228,5 @@ registry.register(
     handler=_handle_video_analyze,
     check_fn=check_video_requirements,
     is_async=True,
-    emoji="🎬")
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-import contextlib  # noqa: F401,E402
-import sys  # noqa: F401,E402
-import threading  # noqa: F401,E402
-# ---- END PLUGIN-COMPAT ----
+    emoji="🎬",
+    self_checked_args=("question",))

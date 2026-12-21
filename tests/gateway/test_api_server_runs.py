@@ -33,8 +33,9 @@ from gateway.platforms.api_server import (
     security_headers_middleware,
     _publish_turn_process_ownership,
 )
-from tools import approval as approval_mod
-from tools import approval_gateway_wait
+from approval import gate as approval_mod
+from approval import gateway_wait as approval_gateway_wait
+from tests.waiting import async_wait_until
 
 
 # ---------------------------------------------------------------------------
@@ -388,7 +389,7 @@ class TestStartRun:
                 mock_agent = MagicMock()
 
                 def _capture_run(user_message=None, conversation_history=None, task_id=None):
-                    from tools.async_delegation import _current_origin_session_id
+                    from agent.subagents.background import _current_origin_session_id
 
                     captured["origin_session_id"] = _current_origin_session_id()
                     return {"final_response": "done"}
