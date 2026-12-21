@@ -443,10 +443,13 @@ def export_current_turn_boundary(agent: Any, result: Any, user_message: Any) -> 
         return result
     from session_rules.turns import turn_row_index
 
-    if isinstance(turn_uid := agent._current_turn_message_uid, str) and turn_uid:
+    # Staged turn identity: read defensively — partial agents and test doubles carry only the
+    # attributes their host sets (the file-wide ``getattr`` convention above).
+    turn_uid = getattr(agent, "_current_turn_message_uid", None)
+    if isinstance(turn_uid, str) and turn_uid:
         # Staged this turn: the uids ride even when the opening row is gone, so the store keeps this turn's output.
         result["current_turn_message_uid"] = turn_uid
-        result["current_turn_message_uids"] = sorted(agent._current_turn_uids | {turn_uid})
+        result["current_turn_message_uids"] = sorted(getattr(agent, "_current_turn_uids", set()) | {turn_uid})
         if (idx := turn_row_index(messages, turn_uid)) >= 0:
             result["turn_id"] = turn_id
             result["current_turn_user_idx"] = idx

@@ -1848,14 +1848,17 @@ def run_conversation(
     from tools.vision_tools_history_budget import native_turn_images
 
     preload_turn_completion_modules()
-    agent._hold_silence_reply = hold_silence_reply is True
-    # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
-    agent._turn_user_intervened = False
-    turn_tool_tally.reset(agent)
-    agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
+    # The operator-hold chokepoint is the FIRST thing that runs: a held turn must be refused
+    # before any per-turn state is written onto the agent, and that setup then happens inside
+    # the granted scope — a revoked grant must not leave half-staged turn state behind.
     with run_scope(), native_turn_images(user_message), observe_turn_completion(agent) as observation, turn_token_scope():
+        agent._hold_silence_reply = hold_silence_reply is True
+        # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
+        agent._turn_user_intervened = False
+        turn_tool_tally.reset(agent)
+        agent._voice_review_reasoning = None
         try:
             result = _run_conversation_turn(
                 agent,

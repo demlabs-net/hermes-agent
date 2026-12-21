@@ -3674,6 +3674,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         request_profile = _api_request_profile.get()
 
         def _run():
+            # DemLabs operator hold: the worker revalidates its admission grant when it starts —
+            # a stop (or generation rotation) observed while the request waited refuses the turn
+            # before any agent is created.
+            from agent.operator_hold import require_released
+            require_released("queued OpenAI API worker")
             from gateway.session_context import clear_session_vars
             with self._profile_scope(request_profile):
                 tokens = self._bind_api_server_session(
@@ -3796,7 +3801,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         usage: Optional[dict[str, Any]] = None
         try:
             # Worker-scoped count stays live after handler cancel (#116535); released in worker finally.
-            result, usage = await _api_runs._submit_api_worker(loop, _run, drain_gate=_api_drain.drain_gate(self))
+            # The turn executor runs items in an empty Context: carry the caller's contextvars
+            # (operator run grant, request profile) into the worker so its revalidation sees them.
+            from tools.context import propagate_context_to_thread
+            result, usage = await _api_runs._submit_api_worker(
+                loop, propagate_context_to_thread(_run), drain_gate=_api_drain.drain_gate(self))
             return result, usage
         finally:
             self._inflight_agent_runs -= 1

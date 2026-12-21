@@ -808,6 +808,21 @@ class WebhookAdapter(BasePlatformAdapter):
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
+        # Operator stop: admission is linearized against the operator's control generation. A held
+        # or stale-generation delivery is answered 503 (retryable) BEFORE any delivery id is
+        # recorded, so a provider retry with a fresh generation is not deduped against the denial.
+        # The grant scopes the whole admitted handler: background tasks created below inherit it.
+        from agent.operator_hold import run_scope, OperatorHoldError, require_generation
+        try:
+            with run_scope():
+                require_generation(request.headers.get("X-Hermes-Operator-Generation"))
+                return await self._handle_admitted_webhook(
+                    request, route_name, route_config, profile, raw_body, family)
+        except OperatorHoldError as exc:
+            return web.json_response({"status": "held", "code": "operator_hold", "reason": str(exc)}, status=503)
+
+    async def _handle_admitted_webhook(self, request: web.Request, route_name: str, route_config: dict,
+                                       profile, raw_body: bytes, family) -> web.Response:
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves

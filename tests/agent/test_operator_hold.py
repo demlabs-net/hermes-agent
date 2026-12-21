@@ -189,7 +189,7 @@ def test_marker_observation_latches_revocation(tmp_path):
 def test_real_parallel_queue_inherits_old_generation(tmp_path):
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     called = []
     entered, release = threading.Event(), threading.Event()
     def blocker():
@@ -221,6 +221,7 @@ def test_cron_never_prepares_script_when_held(monkeypatch):
 
 
 def test_active_conversation_cannot_dispatch_after_release(monkeypatch, tmp_path):
+    from types import SimpleNamespace
     from agent import conversation_loop
     invoked = []
     def turn(*args, **kwargs):
@@ -228,30 +229,40 @@ def test_active_conversation_cannot_dispatch_after_release(monkeypatch, tmp_path
         rotate(tmp_path, "new")
         operator_hold.guarded_call(invoked.append, "tool")
     monkeypatch.setattr(conversation_loop, "_run_conversation_turn", turn)
+    # A dummy agent (not None): the entry is no longer held, so the loop legitimately writes
+    # its per-turn state onto the agent before the mocked turn revokes the grant mid-flight.
     with pytest.raises(operator_hold.OperatorHoldError):
-        conversation_loop.run_conversation(None, "hello")
+        conversation_loop.run_conversation(SimpleNamespace(), "hello")
     assert invoked == []
 
 
 @pytest.mark.asyncio
 async def test_webhook_denial_does_not_reserve_and_same_delivery_retries(monkeypatch, tmp_path):
-    from tests.gateway.test_webhook_adapter import _make_adapter, _mock_request, _INSECURE_NO_AUTH
+    """A held or stale-generation delivery is denied 503 BEFORE any delivery id is recorded, so
+    the provider's retry with the fresh generation is admitted, not deduped against the denial.
+    The admitted leg needs the real durable authority (only execution is stubbed), like the
+    route tests in tests/gateway/test_webhook_adapter.py."""
+    import asyncio
+    from aiohttp.test_utils import TestClient, TestServer
     from unittest.mock import AsyncMock
+    from tests.gateway.test_webhook_adapter import _make_adapter, _create_app, _INSECURE_NO_AUTH
     adapter = _make_adapter(routes={"probe": {"prompt": "hello", "secret": _INSECURE_NO_AUTH}})
     adapter.handle_message = AsyncMock()
-    request = _mock_request(headers={"X-GitHub-Delivery": "same", "X-Hermes-Operator-Generation": "initial"},
-                            body=b"{}", match_info={"route_name": "probe"})
+    app = _create_app(adapter)
+    headers = {"X-GitHub-Delivery": "same", "X-Hermes-Operator-Generation": "initial"}
     rotate(tmp_path, "held", True)
-    assert (await adapter._handle_webhook(request)).status == 503
-    assert adapter._seen_deliveries == {}
-    assert adapter._delivery_info == {}
-    rotate(tmp_path, "released")
-    assert (await adapter._handle_webhook(request)).status == 503
-    assert adapter._seen_deliveries == {}
-    request.headers["X-Hermes-Operator-Generation"] = "released"
-    assert (await adapter._handle_webhook(request)).status == 202
-    import asyncio
-    await asyncio.gather(*adapter._background_tasks)
+    async with TestClient(TestServer(app)) as cli:
+        assert (await cli.post("/webhooks/probe", json={}, headers=headers)).status == 503
+        assert adapter._seen_deliveries == {}
+        assert adapter._delivery_info == {}
+        rotate(tmp_path, "released")
+        assert (await cli.post("/webhooks/probe", json={}, headers=headers)).status == 503
+        assert adapter._seen_deliveries == {}
+        headers["X-Hermes-Operator-Generation"] = "released"
+        assert (await cli.post("/webhooks/probe", json={}, headers=headers)).status == 202
+        # handle_message is awaited inside the admission (the mounted authority's capture);
+        # the delivery-finalizer task stays parked on the stubbed scheduler — never gathered.
+        await asyncio.sleep(0)
     assert adapter.handle_message.await_count == 1
 
 
@@ -384,16 +395,25 @@ def test_run_job_admits_operator_approved_extra_prompt(monkeypatch, tmp_path):
 
     seen = []
 
-    def fake_prepare(job_arg, job_id, job_name, extra_prompt, cancel_event=None):
+    def fake_prepare(job_arg, job_id, job_name, extra_prompt, cancel_event=None, prepared=None):
         seen.append(extra_prompt)
         return ((True, "doc", "resp", None), "prompt")
 
     monkeypatch.setattr(scheduler, "_prepare_job_prompt", fake_prepare)
-    assert scheduler.run_job(job, extra_prompt=approved) == (True, "doc", "resp", None)
-    assert seen == [approved]
-    refused = scheduler.run_job(job, extra_prompt="unapproved external task")
-    assert refused[0] is False and "extra_prompt" in refused[3]
-    assert seen == [approved]
+    # An agent job fires through the gateway admission; the helper now runs on the owner side,
+    # where run_job executes inline with the admission bound (gateway/session_cron.bind_execution).
+    from types import SimpleNamespace
+    from gateway.session_cron import _execution, bind_execution
+    # Minimal authority: the suppressed-session teardown no-ops on persistence=None.
+    token = bind_execution(SimpleNamespace(persistence=None), "cron_owner_session", "one", "exec-1")
+    try:
+        assert scheduler.run_job(job, extra_prompt=approved, execution_id="exec-1") == (True, "doc", "resp", None)
+        assert seen == [approved]
+        refused = scheduler.run_job(job, extra_prompt="unapproved external task", execution_id="exec-2")
+        assert refused[0] is False and "extra_prompt" in refused[3]
+        assert seen == [approved]
+    finally:
+        _execution.reset(token)
 
 
 def test_operator_cli_rotates_durable_control(tmp_path):
@@ -588,15 +608,16 @@ def test_cron_extra_prompt_rejected_before_helper(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["chat_completions", "responses"])
-async def test_openai_actual_queued_worker_retains_revoked_grant(tmp_path, surface):
+async def test_openai_actual_queued_worker_retains_revoked_grant(monkeypatch, tmp_path, surface):
     import asyncio, threading
     from concurrent.futures import ThreadPoolExecutor
     from unittest.mock import Mock
+    from gateway.platforms import api_server_runs
     from gateway.platforms.api_server import APIServerAdapter
-    loop = asyncio.get_running_loop()
+    # The turn executor is unbounded (no queue); a one-worker stand-in plus a blocker keeps the
+    # submission waiting exactly like the old occupied default executor did.
     pool = ThreadPoolExecutor(max_workers=1)
-    previous = loop._default_executor
-    loop.set_default_executor(pool)
+    monkeypatch.setattr(api_server_runs, "api_turn_executor", lambda: pool)
     entered, release = threading.Event(), threading.Event()
     def blocker():
         entered.set()
@@ -605,6 +626,9 @@ async def test_openai_actual_queued_worker_retains_revoked_grant(tmp_path, surfa
     assert entered.wait(5)
     adapter = Mock()
     adapter._inflight_agent_runs = 0
+    # The authority surface guards turns in run_conversation; this test guards the queued-worker
+    # revalidation, which lives on the no-authority path.
+    adapter.gateway_runner.session_authority = None
     try:
         with operator_hold.run_scope():
             # Both OpenAI routes call this real executor method. Queue the request
@@ -622,7 +646,6 @@ async def test_openai_actual_queued_worker_retains_revoked_grant(tmp_path, surfa
         release.set()
         first.result(5)
         pool.shutdown()
-        loop._default_executor = previous
 
 
 def test_process_bootstrap_pins_policy_before_env_mutation(tmp_path):
