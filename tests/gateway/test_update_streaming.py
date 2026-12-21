@@ -337,7 +337,7 @@ class TestCmdUpdateGatewayMode:
         """With --gateway, stash restore uses _gateway_prompt instead of input()."""
         import subprocess
         from types import SimpleNamespace
-        from hermes_cli import main, update_cmd
+        from hermes_cli import main, update_cmd, update_owning_install
 
         root = tmp_path / "checkout"
         root.mkdir()
@@ -354,6 +354,9 @@ class TestCmdUpdateGatewayMode:
         git("remote", "add", "origin", str(root))
         (root / "notes.txt").write_text("user edit\n", encoding="utf-8")
         monkeypatch.setattr(main, "PROJECT_ROOT", root)
+        # The retarget hands the run to the owning install's interpreter and its argv — under
+        # pytest that argv is the test node id, not a hermes command. Not the target of the test.
+        monkeypatch.setattr(update_owning_install, "retarget_to_owning_install", lambda root: None)
         # Isolate host/service phases; options, Git, stash and prompt dispatch stay real.
         monkeypatch.setattr(main, "_update_preflight_handled", lambda args: False)
         monkeypatch.setattr(main, "_install_hangup_protection", lambda **kw: None)

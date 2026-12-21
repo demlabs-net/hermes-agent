@@ -233,7 +233,9 @@ class ProfileOwnership:
         with self._mutex:
             # A timed-out daemon can still write during finally/atexit. Keep the
             # handles alive; process exit releases them atomically in the OS.
-            if any(thread.is_alive() for thread in self._writers):
+            # Tests stand in for the ticker with handles that have no is_alive;
+            # a stand-in that never started is not a live writer either.
+            if any(getattr(thread, "is_alive", lambda: False)() for thread in self._writers):
                 return
             self._writers.clear()
             for home in reversed(self.homes):
