@@ -2172,6 +2172,25 @@ def invalidate_env_cache() -> None:
     invalidate_env_file_cache()
 
 
+def _file_cache_signature(stat_result: os.stat_result) -> tuple[Any, ...]:
+    """Change-detection key for a config file's stat (device + utils.files.file_signature);
+    the shape tests/compat freezes as the config module's cache-signature seam."""
+    return (stat_result.st_dev, *file_signature(stat_result))
+
+
+def invalidate_config_cache(config_path: Optional[Path] = None) -> None:
+    """Forget parsed config values for one path.
+
+    Stat signatures catch normal edits, but an explicit subsystem reset must
+    also work on filesystems that can preserve every exposed timestamp across
+    a rapid same-size in-place rewrite.
+    """
+    path_key = str(config_path or get_config_path())
+    with _CONFIG_LOCK:
+        _LOAD_CONFIG_CACHE.pop(path_key, None)
+        _RAW_CONFIG_CACHE.pop(path_key, None)
+
+
 def _sanitize_env_lines(lines: list) -> list:
     """Normalize .env line endings/whitespace without changing assignment semantics.
     Content after the first ``=`` is opaque value data: a known variable name embedded in a value
