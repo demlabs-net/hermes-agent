@@ -1021,7 +1021,7 @@ def _try_revive_parked_tool(tool_name: str, *, timeout: float) -> Optional[str]:
         refusal = _parked_tool_refusal(server_name, server)
         if refusal is not None:
             return refusal
-        breaker = _check_circuit_breaker(server_name)
+        breaker = _check_circuit_breaker(server_name, tool_name)
         if breaker is not None:
             return _unwrap_tool_error_message(breaker)
         reconnected = _loop._wake_if_disconnected_and_wait(

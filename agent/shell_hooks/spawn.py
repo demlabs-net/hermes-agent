@@ -79,9 +79,13 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     try:
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
+        hook_env = build_subprocess_env(scrub_secrets=is_multiplex_active())
+        if spec.env:
+            # DemLabs: explicit per-hook env from config wins over the inherited one.
+            hook_env.update({k: os.path.expandvars(v) for k, v in spec.env.items()})
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace', shell=False,
-                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
+                                env=hook_env, **popen_kwargs)
     except Exception as exc:  # health: allow BLE001 -- every Popen failure becomes the run's error result
         for cls, msg in _POPEN_ERRORS:
             if isinstance(exc, cls):

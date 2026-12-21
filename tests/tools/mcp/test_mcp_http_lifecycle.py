@@ -144,6 +144,76 @@ def test_http_errors_trip_circuit_breaker_and_clock_advance_recovers(fake_clock)
         assert json.loads(recovered["result"])["item_id"] == "after"
 
 
+def test_http_application_errors_open_breaker_with_reachable_wording(fake_clock) -> None:
+    """DemLabs 7a697a35c24 incident, upstream #10447 semantics: a healthy server answering
+    ``isError`` still strikes the breaker (d62716c7043), but once it opens the model is told the
+    server REJECTED the calls and is reachable — never "unreachable", which sent sales-roy1's
+    contactor down a reconnect path for a perfectly alive slc-mcp."""
+    from tools.mcp import models as mcp_models
+    from tools.mcp import policy as mcp_policy
+
+    fake_clock.install(mcp_policy, mcp_models)
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"app": {"url": srv.url, "trust": "full"}})
+
+        # An application error is a completed round-trip: the model sees the real answer.
+        answered = _call("mcp__app__app_error", {"reason": "document not found"})
+        assert "error" in answered
+        assert "unreachable" not in answered["error"].lower()
+        assert "rejected" not in answered["error"].lower()
+        assert answered["error"] == "error: document not found"
+        store = get_runtime_store()
+        assert any(v == 1 for v in store.error_counts.values()), (
+            "an application error is one breaker strike (#10447), not zero")
+        assert store.errors_all_application, "the store must record that every strike was application-level"
+
+        # Past the threshold the breaker opens with the reachable wording, and calls stop
+        # reaching the server until the cooldown expires.
+        for _ in range(mcp_models._CIRCUIT_BREAKER_THRESHOLD - 1):
+            _call("mcp__app__app_error", {"reason": "again"})
+        blocked = _call("mcp__app__app_error", {"reason": "should-block"})
+        assert "were rejected" in blocked["error"]
+        assert "reachable" in blocked["error"]
+        assert "unreachable" not in blocked["error"].lower()
+        assert "'app_error'" in blocked["error"], "the open state names the rejected tool (#47851)"
+
+        # A later successful call clears the strikes even though application errors struck.
+        fake_clock.advance(mcp_models._CIRCUIT_BREAKER_COOLDOWN_SEC + 1.0)
+        ok = _call("mcp__app__read_item", {"item_id": "ok"})
+        assert json.loads(ok["result"])["item_id"] == "ok"
+        assert not any(store.error_counts.values()), "a completed round-trip must clear the count"
+
+
+def test_http_retry_after_application_error_keeps_the_real_answer(fake_clock) -> None:
+    """The recovery-retry path (``_retry_once``) routes through the same bookkeeping (02b398bda59):
+    an answered application error comes back to the model as-is AND counts as one strike — the
+    recovered transport completed a round-trip, but the tool still rejected."""
+    from tools.mcp import models as mcp_models
+    from tools.mcp import policy as mcp_policy
+    from tools.mcp.handlers import _retry_once
+
+    fake_clock.install(mcp_policy, mcp_models)
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({"app": {"url": srv.url, "trust": "full"}})
+
+        store = get_runtime_store()
+        key = "app"
+        with store.lock:
+            store.error_counts[key] = 0
+
+        real_answer = '{"error": "document not found: x"}'
+        result = _retry_once("app", lambda: real_answer, "tools/call get_task", "auth recovery")
+        assert result == real_answer, "an answered application error must be returned to the model"
+        assert store.error_counts[key] == 1, (
+            "an application error is still one breaker strike on the recovery-retry path (02b398bda59)")
+
+        # A successful recovery retry, by contrast, closes the breaker.
+        ok_answer = '{"result": "ok"}'
+        result = _retry_once("app", lambda: ok_answer, "tools/call x", "session reconnect")
+        assert result == ok_answer
+        assert store.error_counts[key] == 0, "a successful round-trip must clear the count"
+
+
 def test_http_401_parks_header_auth_server_and_reports_status(hermes_home) -> None:
     with RunningFakeHttpMcpServer() as srv:
         srv.faults.require_bearer = "valid-secret"

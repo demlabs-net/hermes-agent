@@ -77,6 +77,10 @@ class ShellHookSpec(_ToolMatcherMixin):
     fail_closed: bool = False
     async_rewake: bool = False
     max_consecutive_wakes: int = DEFAULT_MAX_CONSECUTIVE_WAKES
+    # DemLabs: per-hook environment from the `env:` map in config.yaml. Merged over
+    # the inherited subprocess env (values win) so SLC hooks get SLC_MCP_URL /
+    # SLC_SEAT_ID / HERMES_HOME without relying on the container's global env.
+    env: dict[str, str] = field(default_factory=dict, repr=False)
     compiled_matcher: Optional[re.Pattern] = field(default=None, repr=False)
 
 
@@ -177,8 +181,19 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
     if fail_closed and rewake[0]:
         warn(".fail_closed=true is ignored with async_rewake: a background hook cannot block what fired it")
         fail_closed = False
+    # DemLabs: per-hook `env:` map, merged over the inherited env at spawn time.
+    env: dict[str, str] = {}
+    raw_env = raw.get("env")
+    if raw_env is not None:
+        if not isinstance(raw_env, dict):
+            warn(".env must be a mapping of NAME: value; ignoring")
+        else:
+            for key, value in raw_env.items():
+                if isinstance(key, str) and key.strip() and value is not None:
+                    env[str(key).strip()] = str(value)
     return ShellHookSpec(event=event, command=command.strip(), matcher=matcher, timeout=timeout,
-                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1])
+                         fail_closed=fail_closed, async_rewake=rewake[0], max_consecutive_wakes=rewake[1],
+                         env=env)
 
 
 def _parse_rewake(event: str, raw: dict, warn: Callable[..., None]) -> Optional[tuple[bool, int]]:

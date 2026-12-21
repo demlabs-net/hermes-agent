@@ -524,6 +524,17 @@ class RunningFakeHttpMcpServer:
         def summarize_prompt(topic: str = "mcp") -> str:
             return f"Summarize {topic}"
 
+        @server.tool(
+            name="app_error",
+            description="Return an application error result.",
+            annotations=types.ToolAnnotations(readOnlyHint=True),
+        )
+        def app_error(reason: str = "bad_input") -> types.CallToolResult:
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"error: {reason}")],
+                isError=True,
+            )
+
         return server
 
     def start(self) -> RunningFakeHttpMcpServer:

@@ -444,6 +444,42 @@ class TestFailClosedParsing:
         assert specs[0].fail_closed is False
 
 
+class TestPerHookEnvParsing:
+    """DemLabs b73bc18bc64: ``env:`` maps in a hooks entry become ShellHookSpec.env."""
+
+    def test_env_map_parsed(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [
+                {"command": "/tmp/hook.sh", "env": {"SLC_MCP_URL": "http://slc:3000/mcp", "SLC_SEAT_ID": "manager"}},
+            ],
+        })
+        assert specs[0].env == {"SLC_MCP_URL": "http://slc:3000/mcp", "SLC_SEAT_ID": "manager"}
+
+    def test_env_defaults_empty(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/hook.sh"}],
+        })
+        assert specs[0].env == {}
+
+    def test_env_non_mapping_ignored_with_warning(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/hook.sh", "env": ["A", "B"]}],
+        })
+        assert specs[0].env == {}
+
+    def test_env_values_coerced_to_str_and_keys_stripped(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/hook.sh", "env": {" MY_VAR ": 42}}],
+        })
+        assert specs[0].env == {"MY_VAR": "42"}
+
+    def test_env_none_value_dropped(self):
+        specs = shell_hooks.spec._parse_hooks_block({
+            "pre_tool_call": [{"command": "/tmp/hook.sh", "env": {"A": None, "B": "ok"}}],
+        })
+        assert specs[0].env == {"B": "ok"}
+
+
 # ── _evaluate_result semantics ────────────────────────────────────────────
 
 
@@ -705,6 +741,40 @@ class TestRoutedProfileEnv:
         assert seen["home"] == str(routed)
         assert seen["key"] == ""
         assert "profile" in payload
+
+    @pytest.mark.platforms("linux")
+    def test_per_hook_env_reaches_the_child_and_overrides_inherited(self, tmp_path, monkeypatch):
+        """DemLabs b73bc18bc64: ``spec.env`` wins over the inherited env at the Popen site, and
+        values get ``os.path.expandvars`` applied there — against the INHERITED env, which is the
+        parent's own expansion point (the per-hook overrides land after the expansion)."""
+        monkeypatch.setenv("HOOK_BASE", "/from/inherited")
+        script = _write_script(
+            tmp_path, "env_dump.sh",
+            "#!/usr/bin/env bash\ncat > /dev/null\n"
+            'printf \'{"mine": "%s", "base": "%s", "expanded": "%s"}\\n\' '
+            '"$HOOK_MINE" "$HOOK_BASE" "$HOOK_EXPANDED"\n',
+        )
+        spec = shell_hooks.ShellHookSpec(
+            event="pre_tool_call", command=str(script),
+            env={"HOOK_MINE": "per-hook", "HOOK_BASE": "/from/hook", "HOOK_EXPANDED": "$HOOK_BASE/tail"},
+        )
+        result = shell_hooks.spawn.spawn_hook(spec, "{}")
+        assert result["error"] is None, result["error"]
+        seen = json.loads(result["stdout"])
+        assert seen == {"mine": "per-hook", "base": "/from/hook", "expanded": "/from/inherited/tail"}
+
+    @pytest.mark.platforms("linux")
+    def test_empty_hook_env_leaves_inherited_env_untouched(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HOOK_BASE", "/from/inherited")
+        script = _write_script(
+            tmp_path, "env_dump.sh",
+            "#!/usr/bin/env bash\ncat > /dev/null\n"
+            'printf \'{"base": "%s"}\\n\' "$HOOK_BASE"\n',
+        )
+        spec = shell_hooks.ShellHookSpec(event="pre_tool_call", command=str(script))
+        result = shell_hooks.spawn.spawn_hook(spec, "{}")
+        assert result["error"] is None, result["error"]
+        assert json.loads(result["stdout"]) == {"base": "/from/inherited"}
 
 
 # ── bare script paths on native Windows ─────────────────────────────────
