@@ -257,7 +257,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from agent.system_prompt import build_system_prompt, invalidate_system_prompt
-        from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
 
         token = set_terminal_scope({"TERMINAL_ENV": "local"})
         try:
@@ -291,7 +291,7 @@ class TestWorkspaceSnapshotPinnedAcrossCompaction(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from agent.system_prompt import _workspace_pin_key
-        from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
 
         with tempfile.TemporaryDirectory(prefix="test-pin-logical-") as tmp:
             existing = Path(tmp) / ".." / Path(tmp).name

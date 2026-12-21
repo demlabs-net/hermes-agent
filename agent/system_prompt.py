@@ -665,7 +665,10 @@ def _alibaba_identity_part(agent: Any) -> list[str]:
 
 def _workspace_pin_identity(cwd: str | Path) -> str:
     """Resolve existing local aliases only; remote and unavailable paths keep their declared identity."""
-    from tools.terminal_scope import terminal_env
+    # Import the CURRENT spelling: under the strict compat finder (tests/conftest) the old
+    # ``tools.terminal_scope`` name raises ImportError, which this helper's caller swallows and
+    # would silently empty the whole workspace snapshot.
+    from terminal_backends.terminal_scope import terminal_env
 
     raw = str(cwd)
     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
