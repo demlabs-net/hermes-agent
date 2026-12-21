@@ -316,6 +316,9 @@ async def test_configured_toolchain_names_a_local_client_omitted_never_leak_from
     home = _home(tmp_path, _CONFIG + 'terminal: {client_env_passthrough: [GEM_HOME]}\n')
     monkeypatch.setenv('GEM_HOME', '/alpha')
     monkeypatch.setenv('PATH', '/daemon/bin:/usr/bin:/bin')
+    # The hermes-bin prepend (#92998) is a host-install invariant tested elsewhere; neutral it so
+    # the assertions are about the client toolchain's own PATH order, not this checkout's venv.
+    monkeypatch.setattr('terminal_backends.local._resolve_hermes_bin_dir', lambda: None)
     owner, connection = await _owner(home, monkeypatch)
 
     def seen(policy):
@@ -360,6 +363,8 @@ async def test_host_values_apply_only_over_a_gateway_proven_local_attach(tmp_pat
     monkeypatch.setenv('HERMES_PREFILL_MESSAGES_FILE', str(home / 'gateway.json'))
     monkeypatch.setenv('PATH', '/daemon/bin:/usr/bin:/bin')
     monkeypatch.delenv('NVM_DIR', raising=False)
+    # See the toolchain test above: the #92998 hermes-bin prepend is not what these assert on.
+    monkeypatch.setattr('terminal_backends.local._resolve_hermes_bin_dir', lambda: None)
     owner, remote = await _owner(home, monkeypatch)  # an attach without the gateway's own ticket
     local = AuthorityConnection(owner, object(), {'user_id': 'owner', 'native_bootstrap': True})
     monkeypatch.setattr(session_policy, 'policy_for_source', lambda runner, source: restore_policy(
