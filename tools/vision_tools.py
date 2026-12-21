@@ -566,6 +566,27 @@ def _supports_media_in_tool_results(
         return False
 
 
+def _write_private_bytes(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` with owner-only (0600) permissions.
+
+    ``Path.write_bytes`` lands 0644 under a default umask. The enclosing cache
+    dir is 0700, so this matters only under ``HERMES_HOME_MODE=0701`` — but
+    ``tools.computer_use.tool`` already writes private captures into this
+    very directory, and one directory with two file-mode conventions is the
+    kind of inconsistency that rots. POSIX mode bits are advisory on Windows
+    (``os.chmod`` there only toggles the read-only flag), so on an ``os.open``
+    failure this degrades to a plain write rather than failing the download.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    try:
+        fd = os.open(str(path), flags, 0o600)
+    except OSError:
+        path.write_bytes(data)
+        return
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
 def _accepts_tool_result_images(
     provider: str, model: str, cfg: Optional[Dict[str, Any]], *, requested_provider: str = "",
 ) -> bool:
@@ -677,7 +698,7 @@ async def _prepare_image(
         raise _ImageSourceError(str(exc)) from exc
     temp_dir = _secure_cache_dir("cache/vision", "temp_vision_images")
     path = temp_dir / f"temp_image_{uuid.uuid4()}.img"
-    await asyncio.to_thread(path.write_bytes, resolved.data)
+    await asyncio.to_thread(_write_private_bytes, path, resolved.data)
     mime, size_bytes, crop_offset = resolved.mime, len(resolved.data), {}
     try:
         normalized_path, mime, norm_err = await asyncio.to_thread(_normalize_to_supported_image, path, mime)
@@ -1131,7 +1152,7 @@ async def _materialize_video(video_url: str, task_id: Optional[str], temp_paths:
         temp_dir = get_hermes_dir("cache/video", "temp_video_files")
         temp_dir.mkdir(parents=True, exist_ok=True)
         path = temp_dir / f"terminal_video_{uuid.uuid4()}{suffix}"
-        path.write_bytes(resolved.data)
+        _write_private_bytes(path, resolved.data)
         temp_paths.append(path)
         return path
     if path_like:
