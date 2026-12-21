@@ -1668,14 +1668,22 @@ def _should_route_through_aux_vision() -> bool:
     ``image_input_mode`` edit applies to the next screenshot instead of a stale verdict."""
     stage = "import"
     try:
-        from agent.auxiliary_client import _read_main_model, _read_main_provider
+        from agent.auxiliary_client import (
+            _read_main_model,
+            _read_main_provider,
+            _read_main_requested_provider,
+        )
         from hermes_cli.config import load_config_readonly
         from tools.vision_tools import _native_tool_result_images
         stage = "decision"
         provider, model = _read_main_provider() or "", _read_main_model() or ""
         # The shared native-tool-result gate (vision_analyze, browser screenshots, MCP images use it too), so a
         # screenshot takes the same lane whichever tool produced it; anything it cannot vouch for goes to aux.
-        return not _native_tool_result_images(provider, model, load_config_readonly())
+        # The named-route identity rides along so a per-route veto flips native and capture lanes together.
+        return not _native_tool_result_images(
+            provider, model, load_config_readonly(),
+            requested_provider=_read_main_requested_provider() or "",
+        )
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("computer_use: aux-vision routing %s failed: %s", stage, exc)
         return False

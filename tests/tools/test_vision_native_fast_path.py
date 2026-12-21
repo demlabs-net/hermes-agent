@@ -134,8 +134,8 @@ class TestSupportsMediaInToolResults:
 
 def test_named_custom_route_identity_is_shared_by_native_and_capture_lanes(monkeypatch):
     from agent.auxiliary_client import scoped_runtime_main
-    from tools.vision_tools import _should_use_native_vision_fast_path
-    from tools.computer_use.vision_routing import should_route_capture_to_aux_vision
+    from tools.vision_tools import _native_tool_result_images, _should_use_native_vision_fast_path
+    from tools.computer_use.tool import _should_route_through_aux_vision
 
     model = "local-vlm"
     cfg = {"providers": {
@@ -143,10 +143,13 @@ def test_named_custom_route_identity_is_shared_by_native_and_capture_lanes(monke
         "route-b": {"models": {model: {"supports_vision": True, "supports_vision_tool_messages": False}}},
     }}
     monkeypatch.setattr("hermes_cli.config.load_config", lambda: cfg)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", lambda: cfg)
     for route, native in (("route-a", True), ("route-b", False), ("route-a", True)):
         with scoped_runtime_main({"provider": "custom", "model": model, "requested_provider": f"custom:{route}"}):
+            # The shared gate itself (no fail-open masking), then both runtime lanes ride it and stay complementary.
+            assert _native_tool_result_images("custom", model, cfg, requested_provider=f"custom:{route}") is native
             assert _should_use_native_vision_fast_path() is native
-            assert should_route_capture_to_aux_vision("custom", model, cfg) is not native
+            assert _should_route_through_aux_vision() is not native
 
 
 # ─── _build_native_vision_tool_result ────────────────────────────────────────
