@@ -639,7 +639,7 @@ class TestDisconnectedAgentReap:
             _publish_turn_process_ownership,
             _reap_disconnected_agent_processes,
         )
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         calls = []
         monkeypatch.setattr(
@@ -935,8 +935,8 @@ class TestHealthDetailedEndpoint:
         adapter._pending_agent_requests = 0
         adapter._inflight_agent_runs = 0
         adapter._active_run_tasks = {}
-        with patch("tools.process_registry.process_registry.completion_queue.qsize", return_value=0), \
-             patch("tools.async_delegation.active_count", return_value=0):
+        with patch("terminal_backends.process_registry.process_registry.completion_queue.qsize", return_value=0), \
+             patch("agent.subagents.background.active_count", return_value=0):
             assert adapter._readiness_work_counts() == (0, 0, 0)
 
 

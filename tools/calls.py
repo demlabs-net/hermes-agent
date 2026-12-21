@@ -395,12 +395,13 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
         return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
                                lambda args, kwargs: dispatch_registry(function_name, args, ids, kwargs))
 
+    from agent.operator_hold import guarded_call
     with _approval_observability(ids):
         if skip_tool_execution_middleware:
-            return _dispatch(function_args)
+            return guarded_call(_dispatch, function_args)
         from hermes_cli.middleware import run_tool_execution_middleware
-        return run_tool_execution_middleware(function_name, function_args, _dispatch, original_args=original_args,
-                                             **ids.hook_kwargs())
+        return guarded_call(run_tool_execution_middleware, function_name, function_args, _dispatch,
+                            original_args=original_args, **ids.hook_kwargs())
 
 
 def _apply_transform_tool_result_hook(function_name: str, function_args: dict[str, Any], result: Any, duration_ms: int,

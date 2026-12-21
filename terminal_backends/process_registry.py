@@ -1988,13 +1988,17 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         suspend a gateway with live background work or the process is lost."""
         return self._any_running(lambda s: True)
 
-    def snapshot_running_ids(self, task_id: str) -> frozenset[str]:
+    def snapshot_running_ids(self, task_id: str, *, session_key: str = "") -> frozenset[str]:
         """Running IDs owned by ``task_id`` (raw ``owner_task_id``; ``task_id`` is the container key, shared
         across turns) — a turn-boundary marker: on timeout only processes absent from it belong to the
-        abandoned turn. Read without ``_lock``: the gateway takes it on its event loop at every turn start,
-        and the prune path holds ``_lock`` across pipe closes that can block (#153063); ``list()`` copies
-        the table in one step, and a marker read a moment early or late is still a turn boundary."""
-        return frozenset(s.id for s in list(self._running.values()) if s.owner_task_id == task_id and not s.exited)
+        abandoned turn. A non-empty ``session_key`` is the authoritative owner selector instead, covering
+        local terminal environments whose process ``task_id`` is deliberately collapsed while the gateway
+        run identity survives. Read without ``_lock``: the gateway takes it on its event loop at every turn
+        start, and the prune path holds ``_lock`` across pipe closes that can block (#153063); ``list()``
+        copies the table in one step, and a marker read a moment early or late is still a turn boundary."""
+        return frozenset(s.id for s in list(self._running.values())
+                         if (s.session_key == session_key if session_key else s.owner_task_id == task_id)
+                         and not s.exited)
 
     # Kill sources that are agent-lifecycle cleanup (session end / compression / error
     # recovery / turn abandon), not a deliberate stop: those must skip persist_on_release
@@ -2002,16 +2006,23 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     # string and still reaches them.
     _LIFECYCLE_KILL_SOURCES = frozenset({"kill_all", "gateway_turn_timeout", "agent_close"})
 
-    def kill_started_since(self, task_id: str, baseline_ids, *, source: str) -> int:
-        """Kill ``task_id`` processes created after ``baseline_ids``. Output is
+    def kill_started_since(self, task_id: str, baseline_ids, *, source: str, session_key: str = "") -> int:
+        """Kill processes created for one session/task after ``baseline_ids``. Output is
         consumed so an abandoned turn can't enqueue a follow-up reviving work the
-        timeout deliberately stopped."""
-        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source, consume_output=True)
+        timeout deliberately stopped. A non-empty ``session_key`` is the authoritative
+        owner selector (concurrent runs sharing a conversation ``task_id`` must not kill
+        each other's work); ``task_id`` remains the fallback for sessionless callers."""
+        return self.kill_all(task_id, exclude_ids=frozenset(baseline_ids or ()), source=source,
+                             consume_output=True, session_key=session_key)
 
     def kill_all(
         self, task_id: Optional[str] = None, *, exclude_ids: frozenset = frozenset(),
-        source: str = "kill_all", consume_output: bool = False) -> int:
+        source: str = "kill_all", consume_output: bool = False,
+        session_key: str = "") -> int:
         """Kill all running processes, optionally only those ``task_id`` spawned (its ``owner_task_id``).
+        A non-empty ``session_key`` is the authoritative owner selector instead — it prevents
+        concurrent runs that share a conversation ``task_id`` from killing each other's work;
+        ``task_id`` remains the fallback for callers without a gateway session.
         Returns how many it stopped. A session whose systemd scope did not stop is not counted
         (its descendants may live on), and a later sweep retries it even after it finished.
 
@@ -2028,7 +2039,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         with self._lock:
             targets = [
                 s for s in (*self._running.values(), *self._finished.values())
-                if (task_id is None or s.owner_task_id == task_id) and sandbox_visible(s.sandbox_key)
+                if (s.session_key == session_key if session_key
+                    else task_id is None or s.owner_task_id == task_id)
+                and sandbox_visible(s.sandbox_key)
                 and s.id not in exclude_ids and (not s.exited or s._scope_stop_pending)
                 and not (lifecycle and s.persist_on_release)
             ]

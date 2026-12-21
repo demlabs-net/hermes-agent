@@ -11,6 +11,9 @@ import json
 import logging
 import os
 import threading
+# How long /stop waits for a turn that already crossed the entry lock to exit.
+# Past it the response stays "stopping"; the run is not reported cancelled (11d9efba445).
+_RUN_STOP_ENTRY_WAIT_SECONDS = 1.0
 import time
 import uuid
 from collections import deque
@@ -310,6 +313,9 @@ def _initialize_run_state(self, *, store_factory) -> None:
     # (approval core resolves by session key, clients by run_id).
     self._run_idempotency_ids: set[str] = set()
     self._stopping_run_ids: set[str] = set()
+    # Per-run lock held across the executor's final stop check and its turn entry,
+    # so /stop can never acknowledge a turn that is about to start (11d9efba445).
+    self._run_entry_locks: dict[str, threading.Lock] = {}
     self._shutdown_interrupted_run_ids: set[str] = set()
     self._run_shutdown_requested_at: Optional[float] = None
     # Streaming run id -> its canonical admission id, held while that request observes the turn.
@@ -939,6 +945,7 @@ async def _handle_runs_admitted(self, request: web.Request, *, _api_server) -> w
         if refused is not None:
             return refused
     self._activate_admitted_request()
+    self._run_entry_locks[run_id] = threading.Lock()
     if admitted is not None:
         task = self._active_run_tasks[run_id] = asyncio.create_task(
             _execute_run_via_live_owner(self, launch, *admitted, _api_server=_api_server))
@@ -1024,15 +1031,35 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
                 policy = RoomExecutionPolicy.from_mapping(run.agent_kwargs["room_execution_policy"] or {})
                 resets.append((bind_room_execution_policy(policy), reset_room_execution_policy))
             register_gateway_notify(run.approval_session_key, approval_notify)
+            # The executor may start after /stop has acknowledged, including a stop
+            # between agent construction and its registration. Never enter a new turn
+            # once that cancellation has been observed.
+            if run.run_id in self._stopping_run_ids:
+                return {"interrupted": True}, {}
             # /v1/runs owns its agent lifecycle (no TurnRunner): record process ownership
             # so stop/cancel reaps only the background processes this run created.
-            _api_server._publish_turn_process_ownership(agent, effective_task_id)
-            # Passed only when set: a human turn keeps today's call shape.
+            _api_server._publish_turn_process_ownership(
+                agent, effective_task_id, session_key=run.approval_session_key)
+            # The stop flag and the method invocation share one admission boundary:
+            # holding this per-run lock across the call means a stop that arrives after
+            # the check cannot be acknowledged while a not-yet-entered turn might still
+            # run hooks. The stop path interrupts first, then waits for this lock in a
+            # worker thread (never on the event loop).
             author_kwargs = {"turn_author": run.turn_author} if run.turn_author is not None else {}
-            r = agent.run_conversation(
-                user_message=run.user_message, conversation_history=run.conversation_history,
-                task_id=effective_task_id, **author_kwargs)
+            with self._run_entry_locks[run.run_id]:
+                if run.run_id in self._stopping_run_ids:
+                    return {"interrupted": True}, {}
+                r = agent.run_conversation(
+                    user_message=run.user_message, conversation_history=run.conversation_history,
+                    task_id=effective_task_id, **author_kwargs)
         finally:
+            # A stateless task runner can opt into treating all background work created
+            # during /v1/runs as run-owned scratch state. Reap before clearing the
+            # ownership markers; the detached worker receives its own immutable snapshot
+            # and epoch gate.
+            if self._reap_background_processes_on_run_completion:
+                _api_server._reap_disconnected_agent_processes(
+                    agent, source="api_server_run_completion")
             # Clear ownership now so a later stop can't reap work this run left running.
             _api_server._clear_turn_process_ownership(agent)
             self._memory_sessions.checkin(agent)
@@ -1119,6 +1146,7 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
     _redact_api_error_text = _api_server._redact_api_error_text
     run_id, loop = run.run_id, asyncio.get_running_loop()
     _run_started_at = time.perf_counter()
+    agent = None
 
     def _text_cb(delta: Optional[str]) -> None:
         if delta is None or run_id not in self._run_streams:
@@ -1193,9 +1221,13 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
                     interim_assistant_callback=_interim_cb, **run.agent_kwargs)
             self._active_run_agents[run_id] = agent
             approval_notify = _make_approval_notify(self, run, _api_server=_api_server)
-            result, usage, served_runtime = await _submit_api_worker(
+            _worker_outcome = await _submit_api_worker(
                 loop, lambda: _run_agent_sync(self, run, agent, approval_notify, _api_server=_api_server),
                 drain_gate=api_server_drain.drain_gate(self))
+            # The executor's pre-entry stop check returns a 2-tuple (interrupted, no
+            # turn ran); the normal path returns (result, usage, served_runtime).
+            result, usage, *rest = _worker_outcome
+            served_runtime = rest[0] if rest else {}
         # Publish request metrics (daily counters + latency) with each completed run (#52323).
         self._record_api_metrics(usage, time.perf_counter() - _run_started_at)
         if not isinstance(result, dict):
@@ -1241,6 +1273,11 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
         with suppress(Exception):
             loop.call_soon(run.put_event, None)  # close after the queued events
         _retire_live_run(self, run_id)
+        if agent is not None:
+            try:
+                agent.close()
+            except Exception:
+                logger.debug("[api_server] agent close failed for run=%s", run_id, exc_info=True)
 
 
 def _unregister_approval_notify(approval_session_key: Optional[str]) -> None:
@@ -1578,15 +1615,34 @@ async def _handle_stop_run(self, request: web.Request, *, _api_server) -> web.Re
         return _json_error(
             _openai_error, f"Run is not active in this gateway process: {run_id}",
             code="run_not_active", status=409)
-    self._set_run_status(run_id, "stopping", last_event="run.stopping")
+    # Publish the flag before the status so an executor that checks the flag
+    # after reading "stopping" can never miss it.
     self._stopping_run_ids.add(run_id)
+    self._set_run_status(run_id, "stopping", last_event="run.stopping")
+    # Keep a local reference: completion may retire the run before we acquire.
+    entry_lock = self._run_entry_locks.get(run_id)
     if agent is not None:
         with suppress(Exception):
             _api_server.request_hard_interrupt(agent, "Stop requested via API")
         # Reap only this run's background processes (epoch-gated inside, so a concurrent
         # run on the same session_id keeps its own); no-op if the run already finished.
         _api_server._reap_disconnected_agent_processes(agent, source="api_server_run_stop")
+    if entry_lock is not None:
+        # A running turn was interrupted above. Wait briefly, off the event loop, for
+        # it to leave the entry lock: then either the executor saw the flag before
+        # entry or its turn has exited. A turn that ignores the interrupt keeps the
+        # lock; the response stays "stopping" and the executor settles the status.
+        with suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(
+                asyncio.to_thread(_wait_for_run_entry, entry_lock),
+                timeout=_RUN_STOP_ENTRY_WAIT_SECONDS)
     return web.json_response({"run_id": run_id, "status": "stopping"})
+
+
+def _wait_for_run_entry(entry_lock: threading.Lock) -> None:
+    """Block until an admitted turn leaves its entry lock (runs in a worker thread)."""
+    with entry_lock:
+        pass
 
 
 async def _handle_resolve_unknown_run(
@@ -1620,6 +1676,58 @@ def _sweep_orphaned_runs_once(self, now: Optional[float] = None) -> None:
     """Expire old SSE buffers without treating transport age as run age."""
     if now is None:
         now = time.time()
+    # A non-terminal status without a live task is a poll-ledger orphan, not active
+    # execution. Normal completion updates the status before the task is removed, but
+    # cancellation during event-loop teardown (or a future cleanup regression) can lose
+    # that final update. Repair the public status instead of leaving clients to poll
+    # "running" forever. Readiness does not depend on this sweep — it is grounded
+    # directly in live task accounting — so the up-to-60s sweep cadence can never hold
+    # a deploy or concurrency slot hostage.
+    orphaned_statuses = [
+        (run_id, status, self._active_run_tasks.get(run_id))
+        for run_id, status in list(self._run_statuses.items())
+        if status.get("status")
+        in {"queued", "running", "waiting_for_approval", "stopping"}
+        and (
+            self._active_run_tasks.get(run_id) is None
+            or self._active_run_tasks[run_id].done()
+        )
+    ]
+    for run_id, status, task in orphaned_statuses:
+        cancelled = status.get("status") == "stopping" or bool(
+            task is not None and task.cancelled()
+        )
+        terminal_status = "cancelled" if cancelled else "failed"
+        last_event = f"run.{terminal_status}"
+        fields: dict[str, Any] = {"last_event": last_event}
+        if not cancelled:
+            fields["error"] = "Run execution ended without a terminal status update"
+        logger.warning(
+            "[api_server] repairing orphaned run status %s: %s -> %s",
+            run_id, status.get("status"), terminal_status)
+        self._set_run_status(run_id, terminal_status, **fields)
+        q = self._run_streams.get(run_id)
+        if q is not None:
+            terminal_event: dict[str, Any] = {
+                "event": last_event,
+                "run_id": run_id,
+                "timestamp": now,
+            }
+            if "error" in fields:
+                terminal_event["error"] = fields["error"]
+            with suppress(Exception):
+                q.put_nowait(terminal_event)
+                q.put_nowait(None)
+        try:
+            approval_session_key = self._run_approval_sessions.get(run_id)
+            if approval_session_key:
+                _unregister_approval_notify(approval_session_key)
+        except Exception:
+            pass
+        self._active_run_agents.pop(run_id, None)
+        self._active_run_tasks.pop(run_id, None)
+        self._run_approval_sessions.pop(run_id, None)
+        self._stopping_run_ids.discard(run_id)
     for run_id, created_at in list(self._run_streams_created.items()):
         stream = self._run_streams.get(run_id)
         if now - created_at <= self._RUN_STREAM_TTL or (stream is not None and stream.subscribers):

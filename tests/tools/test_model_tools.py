@@ -523,8 +523,10 @@ def test_connector_dispatch_cannot_bypass_operator_hold(monkeypatch):
     blocked = Mock(side_effect=operator_hold.OperatorHoldError("held"))
     monkeypatch.setattr(operator_hold, "require_released", blocked)
     with pytest.raises(operator_hold.OperatorHoldError):
-        model_tools._execute_tool(
-            "connectors__mail__send", {"to": "recipient"}, {}, model_tools._CallIds(),
+        from tools.calls import _execute_tool
+        from tools.context import CallIds
+        _execute_tool(
+            "connectors__mail__send", {"to": "recipient"}, {}, CallIds(),
             user_task=None, enabled_tools=None, skip_tool_execution_middleware=True,
         )
     dispatched.assert_not_called()

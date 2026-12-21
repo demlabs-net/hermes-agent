@@ -81,6 +81,44 @@ _CAPABILITY_ENDPOINTS = (
     ("session_model_lock", ("POST", "/api/sessions/{session_id}/model")))
 
 
+def _start_api_run_budget_watchdog(agent: Any, run_id: str) -> Optional[threading.Timer]:
+    """Hard-stop a public ``/v1/runs`` turn at its configured run budget.
+
+    ``agent.run_budget_seconds`` historically only injected a wrap-up hint at
+    80%. That leaves an unattended API run free to spend hours in a slow model
+    call or context-compression pass. The API runner needs a real wall-clock
+    fence because its occupied slot blocks the role FIFO and graceful deploy.
+    The interrupt remains cooperative, so normal turn finalization and
+    on-session-end hooks still persist durable task state.
+    """
+    budget = getattr(agent, "run_budget_seconds", None)
+    try:
+        budget_seconds = float(budget)
+    except (TypeError, ValueError):
+        return None
+    if budget_seconds <= 0:
+        return None
+
+    def _expire() -> None:
+        logger.warning(
+            "[api_server] run %s exhausted hard wall-clock budget %.0fs",
+            run_id,
+            budget_seconds,
+        )
+        try:
+            request_hard_interrupt(
+                agent,
+                f"API run wall-clock budget exhausted after {budget_seconds:.0f}s",
+            )
+        except Exception:
+            logger.exception("[api_server] run %s budget interrupt failed", run_id)
+
+    watchdog = threading.Timer(budget_seconds, _expire)
+    watchdog.daemon = True
+    watchdog.start()
+    return watchdog
+
+
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
     if smart_denied or not allow_session:
         return ["once", "deny"]
@@ -483,42 +521,56 @@ def _reap_disconnected_agent_processes(
     trigger for the same baseline-diff reap.
     """
     process_task_id = getattr(agent, "_gateway_turn_process_task_id", "")
+    process_session_key = getattr(agent, "_gateway_turn_process_session_key", "")
+    process_epoch_key = getattr(
+        agent, "_gateway_turn_process_epoch_key", process_session_key or process_task_id)
     process_baseline = getattr(agent, "_gateway_turn_process_baseline", None)
     if not process_task_id or process_baseline is None:
         return
     epoch = getattr(agent, "_gateway_turn_process_epoch", None)
     is_still_current: Optional[Any] = None
     if epoch is not None:
-        def _epoch_still_current(_task_id=process_task_id, _epoch=epoch):
-            # Skip only when a NEWER run claimed this task_id. A missing entry means
+        def _epoch_still_current(_epoch_key=process_epoch_key, _epoch=epoch):
+            # Skip only when a NEWER run has claimed this owner key. A missing entry means
             # our own clear pruned it — no newer claimant, so the reap must proceed.
             with _TURN_PROCESS_EPOCH_LOCK:
-                current = _TURN_PROCESS_EPOCHS.get(_task_id)
+                current = _TURN_PROCESS_EPOCHS.get(_epoch_key)
             return current is None or current == _epoch
         is_still_current = _epoch_still_current
     from gateway.run import _reap_gateway_turn_processes
     threading.Thread(
         target=copy_context().run, args=(_reap_gateway_turn_processes, process_task_id, process_baseline),
-        kwargs={"source": source, "is_still_current": is_still_current},
+        kwargs={"source": source, "session_key": process_session_key, "is_still_current": is_still_current},
         name=f"api-turn-reaper-{process_task_id[:12]}", daemon=True).start()
 
 
-# Per-task-id run epochs for the reap gate: monotonic counter (never reused),
-# pruned on clear while still current, so the dict is bounded to in-flight runs.
+# Per-owner run epochs for the reap gate above. A unique process session key is
+# preferred; task_id is the fallback for clients that share the task namespace.
+# Each run that claims one owner key bumps the epoch, so a reaper holding a stale
+# epoch declines to kill. Epochs come from a single monotonic counter (never reused),
+# so pruning an entry and later re-claiming a key can never resurrect a stale
+# reaper's claim. Entries are pruned on clear while still current, bounding the
+# dict to in-flight runs.
 _TURN_PROCESS_EPOCHS: dict[str, int] = {}
 _TURN_PROCESS_EPOCH_LOCK = threading.Lock()
 _TURN_PROCESS_EPOCH_COUNTER = itertools.count(1)
 
 
-def _publish_turn_process_ownership(agent: Any, task_id: str) -> None:
-    """Snapshot the process baseline and claim the task_id's epoch — the single place every
+def _publish_turn_process_ownership(
+    agent: Any, task_id: str, *, session_key: str = "",
+) -> None:
+    """Snapshot the process baseline and claim its ownership epoch — the single place every
     API-server agent lifecycle records turn ownership (marker names cannot drift)."""
     from terminal_backends.process_registry import process_registry
+    epoch_key = session_key or task_id
     with _TURN_PROCESS_EPOCH_LOCK:
         epoch = next(_TURN_PROCESS_EPOCH_COUNTER)
-        _TURN_PROCESS_EPOCHS[task_id] = epoch
+        _TURN_PROCESS_EPOCHS[epoch_key] = epoch
     agent._gateway_turn_process_task_id = task_id
-    agent._gateway_turn_process_baseline = process_registry.snapshot_running_ids(task_id)
+    agent._gateway_turn_process_session_key = session_key
+    agent._gateway_turn_process_epoch_key = epoch_key
+    agent._gateway_turn_process_baseline = process_registry.snapshot_running_ids(
+        task_id, **({"session_key": session_key} if session_key else {}))
     agent._gateway_turn_process_epoch = epoch
 
 
@@ -526,14 +578,17 @@ def _clear_turn_process_ownership(agent: Any) -> None:
     """Clear turn ownership as soon as the turn ends: a later disconnect/cancel must not reap
     background work the turn deliberately left running (same guard as gateway/run.py)."""
     task_id = getattr(agent, "_gateway_turn_process_task_id", "")
+    epoch_key = getattr(agent, "_gateway_turn_process_epoch_key", task_id)
     epoch = getattr(agent, "_gateway_turn_process_epoch", None)
-    if task_id and epoch is not None:
+    if epoch_key and epoch is not None:
         with _TURN_PROCESS_EPOCH_LOCK:
             # Prune only when this run is still the current claimant; a
             # newer concurrent run owns the entry otherwise.
-            if _TURN_PROCESS_EPOCHS.get(task_id) == epoch:
-                del _TURN_PROCESS_EPOCHS[task_id]
+            if _TURN_PROCESS_EPOCHS.get(epoch_key) == epoch:
+                del _TURN_PROCESS_EPOCHS[epoch_key]
     agent._gateway_turn_process_task_id = ""
+    agent._gateway_turn_process_session_key = ""
+    agent._gateway_turn_process_epoch_key = ""
     agent._gateway_turn_process_baseline = frozenset()
     agent._gateway_turn_process_epoch = None
 
@@ -1045,6 +1100,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         # clients that choke on named events (#12020). Default on.
         self._tool_progress_events: bool = _coerce_request_bool(
             extra.get("tool_progress_events"), default=True)
+        # Opt-in: treat background processes created during /v1/runs as run-owned
+        # scratch state and reap them when the run reaches a terminal state.
+        self._reap_background_processes_on_run_completion: bool = (
+            self._resolve_reap_background_processes_on_run_completion()
+        )
         self._app: Optional[web.Application] = None
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
@@ -1149,8 +1209,18 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             _release_pending_api_work(self, reservation)
 
     def _readiness_work_counts(self) -> tuple[int, int, int]:
-        """Return bounded work counts from each subsystem's public state."""
-        active_api_runs = self._active_structured_run_count()
+        """Return bounded work counts from each subsystem's live state.
+
+        ``_run_statuses`` is a poll/replay ledger, not an execution registry:
+        a run can leave a non-terminal status behind if its task is cancelled
+        during teardown or the process loses the final status update. Counting
+        that durable row made ``/health/detailed`` advertise a permanently busy
+        API slot even though the concurrency limiter and shutdown drain both
+        saw no live work. Use the same live accounting chokepoint as admission
+        and shutdown: pending authenticated requests, synchronous ``_run_agent``
+        turns, and unfinished ``/v1/runs`` tasks.
+        """
+        active_api_runs = self.active_agent_work_count()
         process_depth = 0
         active_delegations = 0
         with suppress(Exception):
@@ -1277,6 +1347,18 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             if not self.is_connected:
                 break
             await asyncio.sleep(API_SERVER_HEARTBEAT_SECONDS)
+
+    @staticmethod
+    def _resolve_reap_background_processes_on_run_completion() -> bool:
+        """Read the opt-in terminal-process policy for ``/v1/runs``."""
+        try:
+            from hermes_cli.config import cfg_get, load_config
+            raw = cfg_get(
+                load_config(), "gateway", "api_server",
+                "reap_background_processes_on_run_completion", default=False)
+        except Exception:
+            return False
+        return _coerce_request_bool(raw, default=False)
 
     @staticmethod
     def _resolve_model_name(explicit: str) -> str:
@@ -3619,7 +3701,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     # /v1/runs runs its own agent lifecycle (no TurnRunner, no _run_agent) — record turn
                     # process ownership so stop/cancel can reap only the background processes this run
                     # created (#76115).
-                    _publish_turn_process_ownership(agent, effective_task_id)
+                    _publish_turn_process_ownership(
+                        agent, effective_task_id,
+                        session_key=gateway_session_key or session_id or "",
+                    )
                     # Registering here, once, covers every _run_agent() caller — the same reason the
                     # _ProviderAuthResolutionError handler below lives here rather than in each route. Only
                     # two callers pass ``agent_ref``, and only /v1/runs has a run_id, so neither is a usable

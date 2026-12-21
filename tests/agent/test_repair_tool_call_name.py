@@ -99,13 +99,18 @@ class TestEdgeCases:
 class TestDeferredToolBridge:
     def test_exact_scoped_call_is_wrapped_with_original_arguments(self, monkeypatch):
         from agent.agent_runtime_helpers import bridge_deferred_tool_call
-        import model_tools
+        from tools import deferral, schemas
 
         name = "mcp__swarm__read_resource"
         monkeypatch.setattr(
-            model_tools,
-            "get_scoped_deferred_tool_names",
-            lambda **_kwargs: frozenset({name}),
+            schemas,
+            "get_tool_definitions",
+            lambda **_kwargs: [],
+        )
+        monkeypatch.setattr(
+            deferral,
+            "scoped_deferrable_names",
+            lambda _defs: frozenset({name}),
         )
         agent = SimpleNamespace(
             valid_tool_names={"tool_call"},
@@ -128,12 +133,17 @@ class TestDeferredToolBridge:
 
     def test_out_of_scope_call_is_not_wrapped(self, monkeypatch):
         from agent.agent_runtime_helpers import bridge_deferred_tool_call
-        import model_tools
+        from tools import deferral, schemas
 
         monkeypatch.setattr(
-            model_tools,
-            "get_scoped_deferred_tool_names",
-            lambda **_kwargs: frozenset(),
+            schemas,
+            "get_tool_definitions",
+            lambda **_kwargs: [],
+        )
+        monkeypatch.setattr(
+            deferral,
+            "scoped_deferrable_names",
+            lambda _defs: frozenset(),
         )
         agent = SimpleNamespace(
             valid_tool_names={"tool_call"},
