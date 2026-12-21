@@ -91,7 +91,8 @@ def gw(tmp_path, monkeypatch):
     monkeypatch.setattr(agent.curator, "maybe_run_curator", lambda **kw: None)
     monkeypatch.setattr(gateway_run, "_write_runtime_status_quiet", lambda **kw: gateway.heartbeats.append(1))
     monkeypatch.setattr(gateway_run, "_housekeeping_state_db_maintenance",
-                        lambda *a: gateway.after_curator.append(1))
+                        # the production call site passes reap_orphans=True as a keyword
+                        lambda *a, **kw: gateway.after_curator.append(1))
     return gateway
 
 
