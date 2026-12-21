@@ -352,7 +352,34 @@ class StatusReporter:
             self._confirming = asyncio.get_running_loop().create_task(self._confirm())
             # Unread when every caller was cancelled, the loop would log the error's text.
             self._confirming.add_done_callback(consume_detached_task_result)
-        return await asyncio.shield(self._confirming)
+        # Shield semantics by hand: cancelling one caller must not cancel the shared
+        # confirmation, and a confirmation that fails after every caller left must stay read —
+        # asyncio 3.14 re-wires a shield's error-log onto a still-pending inner future, so a
+        # plain shield would let the loop log the failure its consumption above already read.
+        # Each caller waits on its own future resolved from the confirmation: cancelling a
+        # caller cancels only its own future; the confirmation keeps its life, and its failure
+        # is read by the consumption above.
+        loop = asyncio.get_running_loop()
+        caller_fut: asyncio.Future[bool] = loop.create_future()
+
+        def resolve_caller(fut: asyncio.Task[bool]) -> None:
+            if caller_fut.done():
+                return
+            if fut.cancelled():
+                caller_fut.cancel()
+            elif fut.exception() is not None:
+                caller_fut.set_exception(fut.exception())
+            else:
+                caller_fut.set_result(fut.result())
+
+        self._confirming.add_done_callback(resolve_caller)
+        caller = asyncio.ensure_future(caller_fut)
+        try:
+            return await caller
+        finally:
+            # The caller is gone; its future is cancelled, the confirmation is not.
+            if not caller.done():
+                caller.cancel()
 
     async def _confirm(self) -> bool:
         taking = self._submit(acquire_scoped_lock, _LOCK_SCOPE, self._target.url)
