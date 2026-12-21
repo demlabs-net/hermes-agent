@@ -1419,6 +1419,28 @@ def _build_codex_kwargs(agent, api_messages, tools_for_api, reasoning_config, re
     return apply_codex_persistent_turn(kwargs, agent)
 
 
+def _messages_have_tool_image_parts(messages: Any) -> bool:
+    """Whether any tool message carries list-type content with image parts.
+
+    The ``supports_vision_tool_messages`` wire flag only changes shaping (tool-image promotion)
+    when such parts exist. Probing the provider capability unconditionally makes every request
+    consult the models.dev catalog on a cold cache (``routed_model_rejects_vision_tool_messages``
+    -> ``is_routing_aggregator`` -> ``get_provider``), a network dial the request path must not
+    pay for when there is nothing to promote."""
+    if not isinstance(messages, list):
+        return False
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") in {"image_url", "image", "input_image"}:
+                return True
+    return False
+
+
 def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id):
     transport = agent._get_transport()
     tools_for_api = _alias_tool_search_bridge_for_xai(agent, transport, tools_for_api)
@@ -1451,7 +1473,11 @@ def _build_chat_completions_kwargs(agent, api_messages, tools_for_api, reasoning
         cache_scope_id=cache_scope_id, ollama_num_ctx=agent._ollama_num_ctx,
         provider_preferences=_prefs or None, openrouter_min_coding_score=agent.openrouter_min_coding_score,
         supports_reasoning=agent._supports_reasoning_extra_body(),
-        supports_vision_tool_messages=agent._provider_supports_vision_tool_messages(),
+        supports_vision_tool_messages=(
+            agent._provider_supports_vision_tool_messages()
+            if _messages_have_tool_image_parts(api_messages)
+            else True
+        ),
         lmstudio_reasoning_options=agent._lmstudio_reasoning_options_cached() if _is_lmstudio else None,
         qwen_session_metadata=_qwen_meta)
     if _profile:
