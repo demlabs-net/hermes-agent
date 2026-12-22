@@ -59,6 +59,12 @@ skills:
 
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     skill_utils._external_dirs_cache_clear()
+    # ``get_skills_dir()`` consults the external-state runtime, which reads the MERGED config
+    # once per process through its own cache layer (separate from the skill helpers' raw cache).
+    # Warm that load before counting so the assertion measures what it claims to: the skill
+    # helpers themselves must share ONE raw parse of config.yaml.
+    from hermes_cli.config import load_config_readonly
+    load_config_readonly()
     # The file config backend parses through utils.fast_safe_load.
     monkeypatch.setattr(utils, "fast_safe_load", counting_load)
 
