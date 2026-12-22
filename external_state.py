@@ -285,7 +285,15 @@ class McpTextStateBackend(TextStateBackend):
 def _load_config() -> Dict[str, Any]:
     from hermes_cli.config import load_config_readonly
 
-    config = load_config_readonly() or {}
+    try:
+        config = load_config_readonly() or {}
+    except (Exception, SystemExit):
+        # ``ConfigBackendUnavailable`` is a ``SystemExit`` by design (config readers must not
+        # fail open into defaults). The external-state lookup must not inherit that severity:
+        # an unreadable config means the ``external_state`` section is UNKNOWN, so treat it as
+        # off (local fallback) instead of failing every consumer — profile creation resolves
+        # skill dirs through here and must survive a backend outage.
+        return {}
     section = config.get("external_state", {})
     return section if isinstance(section, dict) else {}
 
