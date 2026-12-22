@@ -194,12 +194,13 @@ def test_cached_media_obeys_the_host_route(tmp_path: Path, monkeypatch: pytest.M
     assert video.is_relative_to(home / "cache/generated/videos") and video.read_bytes() == b"clip"
     set_runtime_main("openrouter", "anthropic/claude-opus-4.6")
     try:
-        monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args: "native")
+        # **kwargs: the DemLabs gate also passes requested_provider (per-route veto).
+        monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args, **kwargs: "native")
         with pytest.raises(ValueError, match="image_url is required"):
             asyncio.run(media.native_image("", "Which color?"))
         inline = asyncio.run(media.native_image(str(image), "Which color?"))
         assert inline.data_url.startswith("data:image/png;base64,") and "Which color?" in inline.text
-        monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args: "text")
+        monkeypatch.setattr("agent.image_routing.decide_image_input_mode", lambda *args, **kwargs: "text")
         with pytest.raises(PermissionError):
             asyncio.run(media.native_image(str(image), "Which color?"))
     finally:
