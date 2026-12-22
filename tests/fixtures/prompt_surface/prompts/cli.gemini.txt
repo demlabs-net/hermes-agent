@@ -51,6 +51,8 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
     - codex: Delegate coding to OpenAI Codex CLI (features, PRs).
     - computer-use: Drive desktop apps using screenshots and UI controls.
     - hermes-agent: Use, configure, theme, extend, and orchestrate Hermes Agent.
+  - calendar: Calendar and scheduling through the SLC knowledge base.
+  - cold-sales: Cold-sales outreach for DemLabs in Novosibirsk.
   creative:
     - architecture-diagram: Dark-themed SVG architecture/cloud/infra diagrams as HTML.
     - ascii-video: ASCII video: convert video/audio to colored ASCII MP4/GIF.
@@ -64,6 +66,8 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
   email:
     - email-inbox-triage: Triage an inbox: prioritize threads, draft replies safely.
     - himalaya: Himalaya CLI: IMAP/SMTP email from terminal.
+  - faracrm: FaraCRM data model and CRM tool guidance.
+  - max-messenger: MAX messenger integration for sales outreach.
   - youtube-content: YouTube transcripts to summaries, threads, blogs.
   - obsidian: Read, search, create, and edit notes in the Obsidian vault.
   productivity:
@@ -79,6 +83,7 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
     - arxiv: Search arXiv papers by keyword, author, category, or ID.
     - competitor-news-monitor: Watch named companies for material news; cited digests.
     - grounded-citations: Ground answers and documents in cited, verifiable sources.
+  - sip-calls: SIP and VoIP calls through the local Asterisk PBX.
   - xurl: X/Twitter via xurl CLI: raw post search, posting, DM, media.
   software-development:
     - codebase-inspection: Inspect codebases w/ pygount: LOC, languages, ratios.
@@ -89,6 +94,7 @@ After difficult/iterative tasks, offer to save as a skill. If a skill you loaded
     - spike: Throwaway experiments to validate an idea before build.
     - systematic-debugging: 4-phase root cause debugging: understand bugs before fixing.
     - test-driven-development: TDD: enforce RED-GREEN-REFACTOR, tests before code.
+  - voip-bridge: Voice-call control through the VoIP Bridge MCP server.
   - blocked-page-recovery: Use when a fetch fails: 403/429, paywall, WAF, bot wall.
 </available_skills>
 
