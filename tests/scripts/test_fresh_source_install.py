@@ -74,10 +74,12 @@ def test_current_installer_publishes_real_dependencies_and_warm_path(tmp_path, s
     # The CLI's user-facing text resolves through the i18n kernel (agent.i18n + the English catalog),
     # its config/env layer consults the stdlib-only safe-worker policy, and the update path's wait
     # loops use the stdlib-only agent.deadline; the rest of agent/ stays out so the tail cannot grow
-    # a dependency on the agent runtime.
+    # a dependency on the agent runtime. The fixture copies agent/__init__.py verbatim, so every
+    # module it imports must come along: operator_hold is the DemLabs admission-barrier pin (stdlib
+    # only, like the others above).
     (source / "agent").mkdir()
-    for name in ("__init__.py", "jiter_preload.py", "i18n.py", "i18n_layers.py", "i18n_languages.py",
-                 "safe_worker_policy.py", "deadline.py", "header_merge.py"):
+    for name in ("__init__.py", "jiter_preload.py", "operator_hold.py", "i18n.py", "i18n_layers.py",
+                 "i18n_languages.py", "safe_worker_policy.py", "deadline.py", "header_merge.py"):
         shutil.copy2(ROOT / "agent" / name, source / "agent" / name)
     (source / "locales").mkdir()
     shutil.copy2(ROOT / "locales/en.yaml", source / "locales/en.yaml")
