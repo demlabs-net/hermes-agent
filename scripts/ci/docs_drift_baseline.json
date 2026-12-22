@@ -1,4 +1,17 @@
 {
- "config": [],
+ "config": [
+  "agent.intent_ack_max_chars",
+  "agent.intent_ack_max_continuations",
+  "agent.required_terminal_tool_force_after_searches",
+  "agent.required_terminal_tool_max_nudges",
+  "agent.required_terminal_tool_nudge",
+  "agent.required_terminal_tool_platforms",
+  "agent.required_terminal_tool_result_pattern",
+  "agent.required_terminal_tool_user_pattern",
+  "agent.required_terminal_tools",
+  "external_state.mcp.bearer_token_env",
+  "external_state.mcp.headers",
+  "external_state.mcp.url"
+ ],
  "slash_commands": []
 }
