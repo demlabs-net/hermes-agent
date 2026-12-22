@@ -40,7 +40,7 @@ def _td(name: str, description: str = "", properties: dict[str, Any] | None = No
 
 
 def test_always_visible_pin_keeps_schema_and_connector_bridge(monkeypatch):
-    import tools.tool_search as ts
+    from tools import deferral as ts  # tools.tool_search is a shim since the deferral refactor
     from tools.registry import registry
 
     name = "mcp_pinned_route_protocol"
@@ -670,14 +670,22 @@ class TestRegression_ToolsetScoping:
 
     def test_scoped_deferred_probe_does_not_publish_process_global(self):
         import model_tools
+        from tools import deferral as _ts
+        from tools import schemas as tool_schemas
 
         self._register("mcp_helper_probe", "mcp-helper-probe")
         sentinel = ["execute_code", "terminal"]
         model_tools._last_resolved_tool_names = list(sentinel)
 
-        names = model_tools.get_scoped_deferred_tool_names(
-            enabled_toolsets=["mcp-helper-probe"]
+        # The production path (agent/tool_executor.py) since the deferral refactor: resolve
+        # scoped definitions without assembly, then derive the deferred set — the probe must
+        # never touch the process-global resolved-names list.
+        defs = tool_schemas.get_tool_definitions(
+            enabled_toolsets=["mcp-helper-probe"],
+            quiet_mode=True,
+            skip_tool_search_assembly=True,
         )
+        names = _ts.scoped_deferrable_names(defs or [])
 
         assert names == frozenset({"mcp_helper_probe"})
         assert model_tools._last_resolved_tool_names == sentinel

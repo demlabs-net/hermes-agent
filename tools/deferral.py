@@ -306,6 +306,8 @@ class ToolSearchConfig:
     listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
     # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
     defer_tools: Optional[frozenset] = None
+    # Protocol-critical tools whose complete schema remains directly visible.
+    always_visible: tuple[str, ...] = ()
 
     @property
     def effective_defer_tools(self) -> frozenset:
@@ -319,6 +321,16 @@ class ToolSearchConfig:
             raw = {"enabled": "off" if raw is False else "auto"}
         max_search_limit = _clamped_int(raw.get("max_search_limit"), 25, 1, 50)
         defer_raw = raw.get("defer")
+        always_visible_raw = raw.get("always_visible", ())
+        if isinstance(always_visible_raw, str):
+            always_visible_values = always_visible_raw.split(",")
+        elif isinstance(always_visible_raw, (list, tuple, set)):
+            always_visible_values = always_visible_raw
+        else:
+            always_visible_values = ()
+        always_visible = tuple(dict.fromkeys(
+            str(value).strip() for value in always_visible_values if str(value).strip()
+        ))
         if defer_raw is not None and not isinstance(defer_raw, (list, tuple, set)):
             # Loud, then the curated default: a scalar here means the user tried to shrink the
             # tool surface and got nothing — never silently ignore it (#116404).
@@ -336,7 +348,8 @@ class ToolSearchConfig:
             listing=_tri_state(raw.get("listing", "auto")),
             listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
             defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
-                         if isinstance(defer_raw, (list, tuple, set)) else None))
+                         if isinstance(defer_raw, (list, tuple, set)) else None),
+            always_visible=always_visible)
 
 
 _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
@@ -596,6 +609,12 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
     incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                 if name not in BRIDGE_TOOL_NAMES]
     visible, deferrable = classify_tools(incoming, config.effective_defer_tools)
+    if config.always_visible and deferrable:
+        pinned_names = set(config.always_visible)
+        pinned = [td for td in deferrable if _fn(td).get("name") in pinned_names]
+        if pinned:
+            visible.extend(pinned)
+            deferrable = [td for td in deferrable if td not in pinned]
     connections_granted = connections_in_scope(incoming)
     if not deferrable:
         if should_activate(config, 0, context_length, connections_granted=connections_granted):
