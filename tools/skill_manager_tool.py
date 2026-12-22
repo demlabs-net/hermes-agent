@@ -10,7 +10,7 @@ existing skills (bundled, hub, user) are modified in place. Layout:
 import contextvars as _ctxvars
 import hashlib
 import json
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, suppress
 import logging
 import os
 import re
@@ -112,26 +112,25 @@ def _skill_mutation_lock(name: str):
     return _skill_mutation_locks([name])
 
 
-@contextmanager
 def _skill_mutation_locks(names):
     """Every lock of an atomic batch: name locks, then resolved-target locks, each in one stable
     path order (deadlock-free across batches). A re-entered name lock means an outer frame (the
     batch) already holds this skill's target lock, so it is not looked up again.
     When a whole-tree external sync is active, its lock is taken first so the sync never
-    publishes another batch's partial writes."""
+    publishes another batch's partial writes. Returns the ExitStack holding the locks eagerly
+    (upstream contract): use it as a context manager or release with close()."""
     from external_state import get_external_state_runtime
 
     runtime = get_external_state_runtime()
     held = getattr(_held_locks, "paths", set())
     name_locks = {n: _skill_lock_path(n) for n in names}
     targets = {t for n, p in name_locks.items() if p not in held and (t := _skill_target_lock_path(n))}
-    lock_paths = [*sorted(set(name_locks.values())), *sorted(targets)]
-    with ExitStack() as stack:
-        if runtime is not None and runtime.enabled("skills"):
-            stack.enter_context(skill_file_lock(runtime.get_skills_dir() / ".locks" / "external-state.lock"))
-        for lock_path in lock_paths:
-            stack.enter_context(skill_file_lock(lock_path))
-        yield
+    stack = ExitStack()
+    if runtime is not None and runtime.enabled("skills"):
+        stack.enter_context(skill_file_lock(runtime.get_skills_dir() / ".locks" / "external-state.lock"))
+    for lock_path in [*sorted(set(name_locks.values())), *sorted(targets)]:
+        stack.enter_context(skill_file_lock(lock_path))
+    return stack
 
 
 MAX_NAME_LENGTH = 64
