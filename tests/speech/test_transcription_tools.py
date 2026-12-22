@@ -491,7 +491,7 @@ class TestTranscribeLocalExtended:
         assert mock_whisper_cls.call_count == 1
 
     def test_config_device_and_compute_type_passed_to_whisper(self, tmp_path):
-        """Forward config to the loader; its host-specific CPU safety policy is a separate contract.
+        """User-configured device and compute_type should be forwarded to WhisperModel.
 
         Regression test for #8319: these values were hardcoded to "auto".
         """
@@ -525,7 +525,7 @@ class TestTranscribeLocalExtended:
 
         assert result["success"] is True
         mock_whisper_cls.assert_called_once_with(
-            "base", device="cpu", compute_type="float32"
+            "base", local_files_only=True, device="cpu", compute_type="float32"
         )
 
 
