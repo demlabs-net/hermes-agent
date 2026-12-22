@@ -30,6 +30,18 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 | [`computer-use`](../user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-computer-use.md) | Drive desktop apps using screenshots and UI controls. | `autonomous-ai-agents/computer-use` |
 | [`hermes-agent`](../user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-hermes-agent.md) | Use, configure, theme, extend, and orchestrate Hermes Agent. | `autonomous-ai-agents/hermes-agent` |
 
+## calendar
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`calendar`](../user-guide/skills/bundled/calendar/calendar-calendar.md) | Calendar and scheduling through the SLC knowledge base. | `calendar` |
+
+## cold-sales
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`cold-sales`](../user-guide/skills/bundled/cold-sales/cold-sales-cold-sales.md) | Cold-sales outreach for DemLabs in Novosibirsk. | `cold-sales` |
+
 ## creative
 
 | Skill | Description | Path |
@@ -56,6 +68,18 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 |-------|-------------|------|
 | [`email-inbox-triage`](../user-guide/skills/bundled/email/email-email-inbox-triage.md) | Triage an inbox: prioritize threads, draft replies safely. | `email/email-inbox-triage` |
 | [`himalaya`](../user-guide/skills/bundled/email/email-himalaya.md) | Himalaya CLI: IMAP/SMTP email from terminal. | `email/himalaya` |
+
+## faracrm
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`faracrm`](../user-guide/skills/bundled/faracrm/faracrm-faracrm.md) | FaraCRM data model and CRM tool guidance. | `faracrm` |
+
+## max-messenger
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`max-messenger`](../user-guide/skills/bundled/max-messenger/max-messenger-max-messenger.md) | MAX messenger integration for sales outreach. | `max-messenger` |
 
 ## media
 
@@ -90,6 +114,12 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 | [`competitor-news-monitor`](../user-guide/skills/bundled/research/research-competitor-news-monitor.md) | Watch named companies for material news; cited digests. | `research/competitor-news-monitor` |
 | [`grounded-citations`](../user-guide/skills/bundled/research/research-grounded-citations.md) | Ground answers and documents in cited, verifiable sources. | `research/grounded-citations` |
 
+## sip-calls
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`sip-calls`](../user-guide/skills/bundled/sip-calls/sip-calls-sip-calls.md) | SIP and VoIP calls through the local Asterisk PBX. | `sip-calls` |
+
 ## social-media
 
 | Skill | Description | Path |
@@ -108,6 +138,12 @@ If a skill is missing from this list but present in the repo, the catalog is reg
 | [`spike`](../user-guide/skills/bundled/software-development/software-development-spike.md) | Throwaway experiments to validate an idea before build. | `software-development/spike` |
 | [`systematic-debugging`](../user-guide/skills/bundled/software-development/software-development-systematic-debugging.md) | 4-phase root cause debugging: understand bugs before fixing. | `software-development/systematic-debugging` |
 | [`test-driven-development`](../user-guide/skills/bundled/software-development/software-development-test-driven-development.md) | TDD: enforce RED-GREEN-REFACTOR, tests before code. | `software-development/test-driven-development` |
+
+## voip-bridge
+
+| Skill | Description | Path |
+|-------|-------------|------|
+| [`voip-bridge`](../user-guide/skills/bundled/voip-bridge/voip-bridge-voip-bridge.md) | Voice-call control through the VoIP Bridge MCP server. | `voip-bridge` |
 
 ## web
 
