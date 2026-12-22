@@ -141,6 +141,11 @@ def _open_child_session_db(parent_agent) -> Any:
             scope = parent_persistence.scope
         else:
             _parent_db_path = getattr(parent_session_db, "db_path", None)
+            # ``MagicMock`` implements ``os.PathLike`` and fabricates a relative path, so a partial
+            # parent double must never turn its fabrication into a real DB (guard kept from the
+            # pre-refactor tools.delegate_tool; the refactor's Path() call accepts it silently).
+            if _parent_db_path is not None and not isinstance(_parent_db_path, (str, Path)):
+                return None
             scope = profile_scope(home=Path(_parent_db_path).parent) if _parent_db_path is not None else profile_scope()
         return open_persistence(scope, eager=True)
     return None

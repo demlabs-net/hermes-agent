@@ -41,7 +41,7 @@ def _bare_agent() -> AIAgent:
 
 def test_mock_parent_db_path_cannot_create_a_session_store():
     """A partial parent double must not turn its fabricated path into a DB."""
-    from tools.delegate_tool import _open_child_session_db
+    from agent.subagents.spawn import _open_child_session_db  # moved out of tools.delegate_tool
 
     parent = MagicMock()
     with patch("hermes_state_registry.acquire") as acquire:
