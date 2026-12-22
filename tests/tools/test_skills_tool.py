@@ -285,7 +285,8 @@ class TestFindAllSkills:
 
 def test_external_skill_write_is_visible_to_list_and_view(tmp_path, monkeypatch):
     import external_state
-    from tools import skill_manager_tool
+    import tools.schemas  # noqa: F401 — builtin tool discovery (registered at its import since
+    # the registry refactor moved it out of model_tools); the dispatch below needs skill_manage.
     from tools.registry import registry
 
     class Backend(external_state.TextStateBackend):
@@ -318,8 +319,9 @@ def test_external_skill_write_is_visible_to_list_and_view(tmp_path, monkeypatch)
         "skills": {"enabled": True, "namespace": "skills"}, "strict": True,
     })
     monkeypatch.setattr(external_state, "get_external_state_runtime", lambda: runtime)
+    # The manager resolves its skills dir through tools.skills_tool._skills_dir (the resolver
+    # lives there since the SKILLS_DIR unification), so patching skills_tool covers both tools.
     monkeypatch.setattr(skills_tool_module, "SKILLS_DIR", skills_tool_module._SKILLS_DIR_AT_IMPORT)
-    monkeypatch.setattr(skill_manager_tool, "SKILLS_DIR", skill_manager_tool._SKILLS_DIR_AT_IMPORT)
     monkeypatch.setattr(skills_tool_module, "_SKILLS_CACHE", {})
     name = "external-reader-probe"
     content = f"---\nname: {name}\ndescription: Use when checking persisted skills.\n---\nRead the persisted procedure.\n"
