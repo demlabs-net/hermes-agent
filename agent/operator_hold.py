@@ -175,6 +175,10 @@ def cron_payload_digest(job):
     # due scan persists last_dispatch, the claim adds _scheduled_instant, a run bumps the
     # repeat/failure counters. Binding those made every approved job unauthorized on its
     # first fire, so they belong to the runtime set, not to the payload.
+    # Every key here is engine bookkeeping, never operator-approved content. The engine
+    # keeps adding to it upstream (last_run_silent for the desktop tray, live_execution on
+    # the job list), so tests/agent/test_operator_hold.py drives the real run path against
+    # this digest — a new engine-written key must fail there, not in production.
     runtime = {"operator_generation", "next_run_at", "last_run_at", "last_status", "last_error",
                "run_count", "state", "enabled", "paused_at", "paused_reason", "updated_at",
                "run_claim", "fire_claim", "last_output", "last_response",
@@ -184,7 +188,11 @@ def cron_payload_digest(job):
                # Written by the engine after every fire; binding them revoked the approval
                # right after the first successful run (observed live on the support swarm).
                "canonical_completions", "last_failure", "last_delivery_unverified",
-               "monitor_state", "last_completed_at", "last_success_at", "last_attempt_at"}
+               "monitor_state", "last_completed_at", "last_success_at", "last_attempt_at",
+               # ``_record_run_outcome`` stamps it on every run and the job list decorates
+               # records with ``live_execution``: binding either denied every approved job on
+               # its next tick (observed live on the ninja swarm, 2026-12-23).
+               "last_run_silent", "live_execution"}
     payload = {k: v for k, v in job.items() if k not in runtime}
     # ``repeat`` mixes the operator-approved run limit with a run counter: keep ``times``
     # bound, drop ``completed`` — otherwise each finished run revoke its own approval.

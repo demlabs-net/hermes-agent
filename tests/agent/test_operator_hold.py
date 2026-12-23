@@ -354,6 +354,51 @@ def test_cron_authorization_survives_engine_bookkeeping(tmp_path):
                 operator_hold.require_cron_authorization({**job, **edited})
 
 
+def test_cron_authorization_survives_a_real_engine_run(tmp_path):
+    """An approval must survive what the engine's own run path writes to the job.
+
+    The hand-written bookkeeping list above only knows the fields of its day: upstream added
+    ``last_run_silent`` to ``_record_run_outcome`` (desktop notification tray) and the digest
+    moved on the first tick after approval — an hourly watchdog on the ninja swarm was denied
+    eight times in a row with "job payload not operator authorized". So drive the real
+    bookkeeping: a new engine-written field fails here instead of in production.
+    """
+    import json
+    from cron import jobs as cron_jobs
+
+    def approved():
+        job = {"id": "one", "prompt": "approved", "operator_generation": "initial",
+               "schedule": {"kind": "interval", "minutes": 60},
+               "repeat": {"times": None, "completed": 3}, "failure_streak": 0}
+        control = tmp_path / "hold" / "control.json"
+        data = json.loads(control.read_text())
+        data["authorized_cron_jobs"] = {"one": operator_hold.cron_payload_digest(job)}
+        control.write_text(json.dumps(data))
+        return job
+
+    now = "2026-12-23T20:00:00+00:00"
+    with operator_hold.run_scope():
+        for outcome in (
+            dict(success=True, error=None, delivery_error=None, status="ok", silent=True),
+            dict(success=True, error=None, delivery_error=None, status="delivery_queued", silent=False),
+            dict(success=False, error="boom", delivery_error=None, status=None, silent=False),
+            dict(success=False, error="boom", delivery_error="lane down", status=None, silent=False),
+            dict(success=False, error=None, delivery_error=None, status="cancelled", silent=False),
+        ):
+            job = approved()
+            cron_jobs._record_run_outcome(job, now=now, **outcome)
+            cron_jobs._advance_after_run(job, now)
+            # the job list decorates records with live execution state before they are shown
+            job["latest_execution"] = None
+            job["live_execution"] = None
+            operator_hold.require_cron_authorization(job)
+        # The payload itself stays bound across a real run.
+        job = approved()
+        cron_jobs._record_run_outcome(job, True, None, None, "ok", now, silent=True)
+        with pytest.raises(operator_hold.OperatorHoldError):
+            operator_hold.require_cron_authorization({**job, "prompt": "edited"})
+
+
 def test_cron_authorization_covers_only_the_approved_extra_prompt(tmp_path):
     """One approved per-fire text, for one job: nothing wider becomes admissible."""
     import json
